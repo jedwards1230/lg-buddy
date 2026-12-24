@@ -37,7 +37,7 @@ rebooting() { journalctl -u reboot.target -n 1 --no-pager 2>/dev/null | grep -q 
 # share the lock without a writable lock file. Held until exit.
 lock_wake() {
   exec 9<"${BASH_SOURCE[0]}"
-  flock -w 60 9 || log "another wake is still running, continuing anyway"
+  flock -w 60 9 || log "could not get the wake lock (another wake running, or flock missing), continuing without it"
 }
 
 cmd_on() {

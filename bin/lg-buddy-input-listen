@@ -17,6 +17,7 @@ CONFIG="${LG_BUDDY_ENV:-/etc/lg-buddy/lg-buddy.env}"
 
 LG_BUDDY="${LG_BUDDY_BIN:-/opt/lg-buddy/bin/lg-buddy}"
 
-# -w: wait for each wake to finish, so wakes never overlap.
+# -w: swayidle waits for the wake command to exit before handling the next
+# event. Overlap with the unlock hook is handled by the lock in lg-buddy.
 # -C /dev/null: ignore any personal swayidle config.
 exec swayidle -w -C /dev/null timeout "${IDLE_SECS:-60}" true resume "$LG_BUDDY wake"
