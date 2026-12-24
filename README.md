@@ -16,6 +16,7 @@ Everything routes through a single config-driven script:
 
 ```
 lg-buddy on          wake the TV, or just set the input if it's already on
+lg-buddy wake        wake the TV only if it's off
 lg-buddy off         power off (skipped automatically when the host reboots)
 lg-buddy sync-input   switch input only, if the TV is already on
 lg-buddy status      print the TV power state
@@ -27,12 +28,19 @@ lg-buddy status      print the TV power state
 | `lg-buddy-wake.service` (resume from any sleep state) | `on` |
 | `system-sleep/lg-buddy` (pre-suspend/hibernate) | `off` |
 | `lg-buddy-unlock.service` (user session, on unlock) | `on` |
+| `lg-buddy-input.service` (user session, first keypress or mouse move after `IDLE_SECS` idle) | `wake` |
 
 `on` is idempotent: if the TV is already on it only re-selects the input;
 if it's off it sends `WOL_COUNT` wake packets, waits for the panel to boot,
 then retries `set_input` up to `INPUT_RETRIES` times (re-sending WOL each
 time in case a packet was dropped mid-boot). `off` checks `reboot.target`
 first and leaves the TV on through a reboot.
+
+`lg-buddy-input.service` needs [`swayidle`](https://github.com/swaywm/swayidle)
+and a Wayland compositor with `ext-idle-notify` (KWin and wlroots have it). It
+works on the lock screen, where the unlock hook can't help: you can't type a
+password into a screen you can't see. Injected input, such as a remote desktop
+or game-streaming client, counts as input and wakes the TV too.
 
 ## Install
 
@@ -42,7 +50,7 @@ Install the units from `systemd/` and enable:
 
 ```
 systemctl enable --now lg-buddy.service lg-buddy-wake.service
-systemctl --user enable --now lg-buddy-unlock.service   # in the graphical session
+systemctl --user enable --now lg-buddy-unlock.service lg-buddy-input.service   # in the graphical session
 ```
 
 This is deployed in the homelab via the `desktop-common` Ansible role
@@ -63,6 +71,7 @@ steps above.
 | `PAIRING_DB` | WebOS pairing token DB (keep on a wipe-surviving partition) |
 | `BSCPYLGTV` | path to the `bscpylgtv` CLI |
 | `WOL_COUNT` / `INPUT_RETRIES` | cold-start tuning |
+| `IDLE_SECS` | seconds without input before the next keypress or mouse move checks the TV (default 60) |
 
 ## Contributing
 

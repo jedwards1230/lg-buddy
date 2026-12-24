@@ -7,6 +7,7 @@
 - `bash`
 - `python3` with [`bscpylgtv`](https://github.com/chros73/bscpylgtv) — the WebOS control library the scripts shell out to
 - `wakeonlan` (cold-start WOL) and `gdbus` (the unlock listener's D-Bus monitor) — both invoked directly by the scripts
+- `swayidle` — the input listener's idle/resume source (Wayland)
 - `systemd` — to exercise the units and the sleep hook
 - A reachable LG WebOS TV with a saved pairing DB (and a running graphical session, for the unlock path) to exercise behavior end-to-end
 - `shellcheck` (optional, recommended) — to lint the scripts locally
@@ -17,7 +18,7 @@ This is pure Bash — there is no build step, test suite, or lint job in CI; the
 
 ```bash
 # Lint the shell scripts locally (recommended; not run in CI)
-shellcheck bin/lg-buddy bin/lg-buddy-unlock-listen
+shellcheck bin/lg-buddy bin/lg-buddy-unlock-listen bin/lg-buddy-input-listen
 
 # Copy the example and fill in your TV's details (TV_IP, TV_MAC, TV_INPUT, PAIRING_DB)
 cp lg-buddy.env.example /tmp/lg-buddy.env
@@ -26,6 +27,7 @@ export LG_BUDDY_ENV=/tmp/lg-buddy.env
 # Exercise the subcommand(s) your change affects
 bin/lg-buddy status          # safe: query only
 bin/lg-buddy on              # wake + select input
+bin/lg-buddy wake            # wake only if the TV is off
 bin/lg-buddy sync-input      # re-select input (safe if the TV is already on)
 bin/lg-buddy off             # power off
 ```

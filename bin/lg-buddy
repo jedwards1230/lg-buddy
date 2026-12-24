@@ -5,6 +5,8 @@
 # unlock hook). All config comes from an env file; nothing is hard-coded.
 #
 #   lg-buddy on          wake the TV (or just set the input if already on)
+#   lg-buddy wake        wake the TV only if it's off (never touches the input
+#                        of a TV that is already on)
 #   lg-buddy off         power the TV off (skipped if the host is rebooting)
 #   lg-buddy sync-input   switch input only, if the TV is already on
 #   lg-buddy status      print the TV power state (exit 1 if unreachable)
@@ -50,6 +52,9 @@ cmd_on() {
   return 1
 }
 
+# Input-triggered: a mouse nudge must not steal the input from a TV in use.
+cmd_wake() { tv_active || cmd_on; }
+
 cmd_off() {
   if rebooting; then
     log "host is rebooting → leaving TV on"
@@ -68,8 +73,9 @@ cmd_status()     { tv get_power_state 2>/dev/null || { log "TV unreachable"; ret
 
 case "${1:-}" in
   on)         cmd_on ;;
+  wake)       cmd_wake ;;
   off)        cmd_off ;;
   sync-input) cmd_sync_input ;;
   status)     cmd_status ;;
-  *) echo "usage: lg-buddy {on|off|sync-input|status}" >&2; exit 2 ;;
+  *) echo "usage: lg-buddy {on|wake|off|sync-input|status}" >&2; exit 2 ;;
 esac

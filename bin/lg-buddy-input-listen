@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# lg-buddy-input-listen — wake the TV on the first keypress or mouse move.
+#
+# Runs as a per-user systemd service inside the graphical session. The unlock
+# hook only fires once the password has been entered, which you can't do while
+# the lock screen is on a TV that is off. This listens for input itself.
+#
+# swayidle uses the compositor's ext-idle-notify protocol, which also reports
+# input while the session is locked and needs no access to /dev/input. After
+# IDLE_SECS without input, the next input runs `lg-buddy wake`, a no-op when
+# the TV is already on.
+set -euo pipefail
+
+CONFIG="${LG_BUDDY_ENV:-/etc/lg-buddy/lg-buddy.env}"
+# shellcheck source=/dev/null
+[ -r "$CONFIG" ] && . "$CONFIG"
+
+LG_BUDDY="${LG_BUDDY_BIN:-/opt/lg-buddy/bin/lg-buddy}"
+
+# -w: wait for each wake to finish, so wakes never overlap.
+# -C /dev/null: ignore any personal swayidle config.
+exec swayidle -w -C /dev/null timeout "${IDLE_SECS:-60}" true resume "$LG_BUDDY wake"
