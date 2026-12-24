@@ -75,7 +75,7 @@ The `on` path: if TV is already active, re-select input only. If off, spray `WOL
 
 ## Conventions and Gotchas
 
-- **WebOS 1008 throttle**: rapid successive `bscpylgtv` connections trip WebOS error `1008 EWS Try Again Later`, which does **not** self-clear. Space out calls; avoid any retry loop that reconnects without adequate backoff. This is why `cmd_on` sleeps between WOL packets and before the first `set_input` attempt.
+- **WebOS 1008 throttle**: rapid successive `bscpylgtv` connections trip WebOS error `1008 EWS Try Again Later`, which does **not** self-clear. Space out calls; avoid any retry loop that reconnects without adequate backoff. This is why `cmd_on` sleeps between WOL packets and before the first `set_input` attempt, and why `on` and `wake` take a shared lock.
 - **Pairing DB**: keep `PAIRING_DB` on a partition that survives an OS-drive wipe (e.g. `/mnt/nvme1/lg-buddy/pairing.db`). If the file is lost, the TV will re-prompt for pairing on the next connect.
 - **Session unlock vs power events**: idle screen-lock and unlock are NOT power/resume events — `lg-buddy-wake.service` and the sleep hook never fire for them. `lg-buddy-unlock-listen` exists specifically to cover this gap via D-Bus `ScreenSaver.ActiveChanged`.
 - **Unlock is too late for a dark TV**: `ActiveChanged` fires only after the password is entered. `lg-buddy-input-listen` wakes the TV on the keypress before that. Don't rely on the TV waking itself when the video signal returns; that stopped working on desktop-1.

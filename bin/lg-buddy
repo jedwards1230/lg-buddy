@@ -31,6 +31,15 @@ tv_active() { tv get_power_state 2>/dev/null | grep -q "'state': 'Active'"; }
 wol()       { wakeonlan "$TV_MAC" >/dev/null 2>&1 || true; }
 rebooting() { journalctl -u reboot.target -n 1 --no-pager 2>/dev/null | grep -q "Reached target Reboot"; }
 
+# One wake at a time. Unlocking right after the waking keypress runs `on` while
+# `wake` is still in progress, and overlapping connections can trip the WebOS
+# 1008 throttle. Locks this script via a read-only fd, so root and user units
+# share the lock without a writable lock file. Held until exit.
+lock_wake() {
+  exec 9<"${BASH_SOURCE[0]}"
+  flock -w 60 9 || log "another wake is still running, continuing anyway"
+}
+
 cmd_on() {
   if tv_active; then
     log "TV already on → input $TV_INPUT"
@@ -72,8 +81,8 @@ cmd_sync_input() { tv_active && tv set_input "$TV_INPUT" 2>/dev/null || true; }
 cmd_status()     { tv get_power_state 2>/dev/null || { log "TV unreachable"; return 1; }; }
 
 case "${1:-}" in
-  on)         cmd_on ;;
-  wake)       cmd_wake ;;
+  on)         lock_wake; cmd_on ;;
+  wake)       lock_wake; cmd_wake ;;
   off)        cmd_off ;;
   sync-input) cmd_sync_input ;;
   status)     cmd_status ;;
