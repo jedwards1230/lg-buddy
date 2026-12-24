@@ -31,13 +31,15 @@ tv_active() { tv get_power_state 2>/dev/null | grep -q "'state': 'Active'"; }
 wol()       { wakeonlan "$TV_MAC" >/dev/null 2>&1 || true; }
 rebooting() { journalctl -u reboot.target -n 1 --no-pager 2>/dev/null | grep -q "Reached target Reboot"; }
 
-# One wake at a time. Unlocking right after the waking keypress runs `on` while
+# One on/wake/off at a time. Unlocking right after the waking keypress runs `on` while
 # `wake` is still in progress, and overlapping connections can trip the WebOS
-# 1008 throttle. Locks this script via a read-only fd, so root and user units
+# 1008 throttle. An `off` that lands mid-wake would see the TV as already off
+# and leave it on. Locks this script via a read-only fd, so root and user units
 # share the lock without a writable lock file. Held until exit.
-lock_wake() {
+# $1 = max seconds to wait.
+lock_tv() {
   exec 9<"${BASH_SOURCE[0]}"
-  flock -w 60 9 || log "could not get the wake lock (another wake running, or flock missing), continuing without it"
+  flock -w "$1" 9 || log "could not get the lock (another command running, or flock missing), continuing without it"
 }
 
 cmd_on() {
@@ -81,9 +83,9 @@ cmd_sync_input() { tv_active && tv set_input "$TV_INPUT" 2>/dev/null || true; }
 cmd_status()     { tv get_power_state 2>/dev/null || { log "TV unreachable"; return 1; }; }
 
 case "${1:-}" in
-  on)         lock_wake; cmd_on ;;
-  wake)       lock_wake; cmd_wake ;;
-  off)        cmd_off ;;
+  on)         lock_tv 60; cmd_on ;;
+  wake)       lock_tv 60; cmd_wake ;;
+  off)        lock_tv 20; cmd_off ;;  # must fit TimeoutStopSec=30
   sync-input) cmd_sync_input ;;
   status)     cmd_status ;;
   *) echo "usage: lg-buddy {on|wake|off|sync-input|status}" >&2; exit 2 ;;
