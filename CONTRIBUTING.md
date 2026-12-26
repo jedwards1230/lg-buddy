@@ -15,11 +15,14 @@
 
 ## Build, test & lint
 
-This is pure Bash — there is no build step, test suite, or lint job in CI; the automated PR review is the quality gate. Before pushing, lint the scripts and smoke-test the paths your change touches. Point `LG_BUDDY_ENV` at your own env file — the installed `/etc/lg-buddy/lg-buddy.env` won't exist until after a deploy:
+This is pure Bash with no build step. CI runs `tests/run.sh` and an automated review on every PR; there is no lint job. Before pushing, run the tests, lint the scripts and smoke-test the paths your change touches. Point `LG_BUDDY_ENV` at your own env file — the installed `/etc/lg-buddy/lg-buddy.env` won't exist until after a deploy:
 
 ```bash
+# Offline tests: a fake TV command and stubbed system tools, so no TV needed
+tests/run.sh
+
 # Lint the shell scripts locally (recommended; not run in CI)
-shellcheck bin/lg-buddy bin/lg-buddy-unlock-listen bin/lg-buddy-input-listen
+shellcheck bin/lg-buddy bin/lg-buddy-unlock-listen bin/lg-buddy-input-listen tests/run.sh
 
 # Copy the example and fill in your TV's details (TV_IP, TV_MAC, TV_INPUT, PAIRING_DB)
 cp lg-buddy.env.example /tmp/lg-buddy.env
@@ -41,7 +44,7 @@ Keep documentation current as part of the change, not as a follow-up — update 
 
 ## Before you open a PR
 
-- Lint with `shellcheck` and smoke-test the subcommand(s) your change affects against a real TV.
+- Run `tests/run.sh`, lint with `shellcheck` and smoke-test the subcommand(s) your change affects against a real TV.
 - For systemd unit or sleep-hook changes, run `sudo systemctl daemon-reload` and invoke the unit/hook manually (e.g. `sudo /lib/systemd/system-sleep/lg-buddy pre`) to confirm it's recognized and fires.
 - For unlock-listener changes, verify it fires on unlock in a running graphical session.
 - Never commit real credentials or the TV's IP/MAC — `*.env` is gitignored (only `*.env.example` is tracked).
@@ -56,8 +59,8 @@ Keep documentation current as part of the change, not as a follow-up — update 
 ## Pull requests
 
 - Open the PR against `main`.
-- Every PR runs an automated code review — the only CI gate here. Resolve **all** review threads before the PR is merged.
-- A PR can be merged once the review is clean and all review threads are resolved.
+- Every PR runs the offline tests and an automated code review. Resolve **all** review threads before the PR is merged.
+- A PR can be merged once CI is green, the review is clean and all review threads are resolved.
 
 ## Releases
 

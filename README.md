@@ -33,8 +33,9 @@ lg-buddy status      print the TV power state
 `on` is idempotent: if the TV is already on it only re-selects the input;
 if it's off it sends `WOL_COUNT` wake packets, waits for the panel to boot,
 then retries `set_input` up to `INPUT_RETRIES` times (re-sending WOL each
-time in case a packet was dropped mid-boot). `off` checks `reboot.target`
-first and leaves the TV on through a reboot.
+time in case a packet was dropped mid-boot). `off` leaves the TV on if the host
+is rebooting (including kexec and soft-reboot), and exits non-zero if the TV
+can't be reached, since its state is then unknown.
 
 `lg-buddy-input.service` needs [`swayidle`](https://github.com/swaywm/swayidle)
 and a Wayland compositor with `ext-idle-notify` (KWin and wlroots have it). It
@@ -44,23 +45,53 @@ or game-streaming client, counts as input and wakes the TV too.
 
 ## Install
 
-`bin/` → `/opt/lg-buddy/bin/`, a `bscpylgtv` venv at `/opt/lg-buddy/venv`,
-and config at `/etc/lg-buddy/lg-buddy.env` (see `lg-buddy.env.example`).
-Install the units from `systemd/` and enable:
-
-```
-systemctl enable --now lg-buddy.service lg-buddy-wake.service
-systemctl --user enable --now lg-buddy-unlock.service lg-buddy-input.service   # in the graphical session
-```
-
-This is deployed in the homelab via the `desktop-common` Ansible role
+Each tagged release ships `lg-buddy-<version>.tar.gz` and a `.sha256` checksum.
+The tarball holds `bin/`, `systemd/`, `lg-buddy.env.example` and this README.
+In the homelab, the `desktop-common` Ansible role does the same install
 (gated by `desktop_install_lg_buddy`).
 
-Each tagged release also ships a `lg-buddy-<version>.tar.gz` install tarball
-(plus a `.sha256` checksum) bundling `bin/`, `systemd/`, `lg-buddy.env.example`,
-and this README — a self-contained alternative to the Ansible install. Verify it
-with `sha256sum -c lg-buddy-<version>.tar.gz.sha256`, unpack, and follow the
-steps above.
+```bash
+# 1. Fetch, verify and unpack (set the release version)
+version=X.Y.Z
+curl -fsSL -O "https://github.com/jedwards1230/lg-buddy/releases/download/v$version/lg-buddy-$version.tar.gz"
+curl -fsSL -O "https://github.com/jedwards1230/lg-buddy/releases/download/v$version/lg-buddy-$version.tar.gz.sha256"
+sha256sum -c "lg-buddy-$version.tar.gz.sha256"
+tar -xzf "lg-buddy-$version.tar.gz"
+cd "lg-buddy-$version"
+
+# 2. Install the scripts, the bscpylgtv venv and the config
+sudo mkdir -p /opt/lg-buddy/bin /etc/lg-buddy
+sudo install -m755 bin/* /opt/lg-buddy/bin/
+sudo python3 -m venv /opt/lg-buddy/venv
+sudo /opt/lg-buddy/venv/bin/pip install bscpylgtv
+sudo cp lg-buddy.env.example /etc/lg-buddy/lg-buddy.env
+
+# 3. Install the system units, the sleep hook and the user units
+sudo cp systemd/lg-buddy.service systemd/lg-buddy-wake.service /etc/systemd/system/
+sudo install -Dm755 systemd/system-sleep/lg-buddy /usr/lib/systemd/system-sleep/lg-buddy
+mkdir -p ~/.config/systemd/user
+cp systemd/user/*.service ~/.config/systemd/user/
+```
+
+Edit `/etc/lg-buddy/lg-buddy.env` (see [Config](#config)). If `PAIRING_DB` is on
+a separate mount other than `/mnt/nvme1`, run `sudo systemctl edit
+lg-buddy.service` and add its directory, so the TV is turned off before the
+drive is unmounted:
+
+```ini
+[Unit]
+WantsMountsFor=/path/to/pairing-db-directory
+```
+
+Then enable everything, from inside the graphical session. This turns the TV on:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now lg-buddy.service
+sudo systemctl enable lg-buddy-wake.service
+systemctl --user daemon-reload
+systemctl --user enable --now lg-buddy-unlock.service lg-buddy-input.service
+```
 
 ## Config
 

@@ -9,6 +9,10 @@
 #
 # Listens for the freedesktop ScreenSaver ActiveChanged signal: active=true
 # on lock, active=false on unlock. On unlock → `lg-buddy on`.
+#
+# KDE exports the interface on two object paths (/ScreenSaver and
+# /org/freedesktop/ScreenSaver) and emits every signal on both, so act only
+# when the state changes.
 set -euo pipefail
 
 LG_BUDDY="${LG_BUDDY_BIN:-/opt/lg-buddy/bin/lg-buddy}"
@@ -16,8 +20,16 @@ LG_BUDDY="${LG_BUDDY_BIN:-/opt/lg-buddy/bin/lg-buddy}"
 # `false` (unlocked) anywhere in the signal line triggers a wake. ActiveChanged
 # carries a single boolean, so this is unambiguous.
 gdbus monitor --session --dest org.freedesktop.ScreenSaver 2>/dev/null \
-  | while read -r line; do
-      case "$line" in
-        *ActiveChanged*false*) "$LG_BUDDY" on || true ;;
-      esac
-    done
+  | {
+      state=unknown
+      while read -r line; do
+        case "$line" in
+          *ActiveChanged*true*) state=locked ;;
+          *ActiveChanged*false*)
+            [ "$state" = unlocked ] && continue
+            state=unlocked
+            "$LG_BUDDY" on </dev/null || true
+            ;;
+        esac
+      done
+    }
