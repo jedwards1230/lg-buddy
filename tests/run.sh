@@ -187,6 +187,8 @@ device event7 pci0/rc/rc0/input7 001e 100013 "$KEYS" 0              # TV remote 
 device event8 pci0/acpi.video_bus.0/input/input8 0019 3 "3f000000000000" 0 # firmware display keys
 device event9 platform/PNP0C0C:00/input/input9 0019 3 "10000000000000 0" 0 # power button
 device event10 pci0/sound/card1/input10 0000 21 0 0                 # headphone jack
+device event11 pci0/usb3/bluetooth/hci0/hci0:1/input11 0005 120013 "$KEYS" 0 # Bluetooth keyboard, kernel hidp
+device event12 pci0/i2c-1/input/input12 0018 b "400 0 0 0 0 0" 0    # touchscreen (BTN_TOUCH)
 
 listener() { # listener <IDLE_SECS>
   LG_BUDDY_SYSFS="$SYS/class/input" LG_BUDDY_DEVDIR="$DEV" LG_BUDDY_BIN="$WORK/stubs/fake-lg-buddy" \
@@ -201,9 +203,10 @@ event() { # event <node> <type> <value>; 24-byte struct input_event on 64-bit
   python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("llHHi",0,0,int(sys.argv[1]),30,int(sys.argv[2])))' "$2" "$3" >"$DEV/$1"
 }
 # Hold every FIFO open, so the listener never sees an end of file.
-for n in $(seq 10); do eval "exec {hold$n}<>'$DEV/event$n'"; done
+for n in $(seq 12); do eval "exec {hold$n}<>'$DEV/event$n'"; done
 
-for case in "event1:1:USB keyboard" "event2:2:USB mouse" "event5:1:Bluetooth keyboard" "event9:1:power button"; do
+for case in "event1:1:USB keyboard" "event2:2:USB mouse" "event5:1:Bluetooth keyboard" "event9:1:power button" \
+  "event11:1:Bluetooth keyboard (kernel hidp)" "event12:1:touchscreen"; do
   IFS=: read -r node kind label <<<"$case"
   start "$label" Active
   listener 60
@@ -236,9 +239,9 @@ check "second wake after IDLE_SECS" until_true '[ "$(calls wake)" = 2 ]'
 stop_listener
 
 start "keyboard plugged in later" Active
-rm "$SYS"/class/input/event{1,2,5,9}
+rm "$SYS"/class/input/event{1,2,5,9,11,12}
 LG_BUDDY_SYSFS="$SYS/class/input" LG_BUDDY_DEVDIR="$DEV" LG_BUDDY_BIN="$WORK/stubs/fake-lg-buddy" \
-  "$ROOT/bin/lg-buddy-input-listen" >"$WORK/listener.log" 2>&1 &
+  LG_BUDDY_RESCAN_SECS=0.2 "$ROOT/bin/lg-buddy-input-listen" >"$WORK/listener.log" 2>&1 &
 listener=$!
 settle
 check "no stamp without a physical device" [ ! -e "$LG_BUDDY_STAMP" ]
@@ -246,6 +249,16 @@ ln -s "$SYS/devices/pci0/usb1/input/input1/event1" "$SYS/class/input/event1"
 event event1 1 1
 check "wakes" until_true '[ "$(calls wake)" = 1 ]'
 stop_listener
+
+start "device unplugged right after a key press" Active
+check "the press still counts" python3 - "$ROOT/bin/lg-buddy-input-listen" <<'PY'
+import os, runpy, struct, sys
+active = runpy.run_path(sys.argv[1])["active"]
+r, w = os.pipe()
+os.write(w, struct.pack("llHHi", 0, 0, 1, 30, 1))
+os.close(w)  # end of file: the device is gone
+assert active(r) == (True, True)
+PY
 
 name="lg-buddy.service"; : >"$WORK/calls"; out=""
 # shellcheck source=lg-buddy.env.example

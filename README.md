@@ -42,7 +42,8 @@ works on the lock and login screens, where the unlock hook can't help: you
 can't type a password into a screen you can't see.
 
 Remote use of a running host leaves the TV alone. Input from Sunshine or a
-remote desktop doesn't count, and neither does unlocking from one. Run
+remote desktop doesn't count, and neither does unlocking from one. Unlocking with
+only a fingerprint looks the same as a remote unlock, so press a key as well. Run
 `lg-buddy-input-listen --list` to see which devices count as physical. Booting
 or resuming the host always turns the TV on, even when Wake-on-LAN did it.
 

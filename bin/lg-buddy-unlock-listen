@@ -9,8 +9,9 @@
 #
 # Listens for the freedesktop ScreenSaver ActiveChanged signal: active=true
 # on lock, active=false on unlock. On unlock → `lg-buddy on`, unless nobody
-# touched a physical keyboard or mouse in the last minute: then the unlock came
-# from a remote session and the TV is left alone.
+# touched a physical input device in the last minute: then the unlock came from a
+# remote session and the TV is left alone. A fingerprint reader isn't an input
+# device, so an unlock with only a fingerprint counts as remote too.
 #
 # KDE exports the interface on two object paths (/ScreenSaver and
 # /org/freedesktop/ScreenSaver) and emits every signal on both, so act only
@@ -22,6 +23,7 @@ STAMP="${LG_BUDDY_STAMP:-/run/lg-buddy/physical-input}"
 
 # The input listener sets STAMP's mtime on physical input. No STAMP means it
 # isn't running or has no device to watch, so assume someone is at the desk.
+# The minute covers typing a password. It is unrelated to IDLE_SECS.
 at_desk() {
   local last
   last="$(stat -c %Y "$STAMP" 2>/dev/null)" || return 0

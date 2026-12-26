@@ -15,6 +15,9 @@ device to watch.
 
     lg-buddy-input-listen           run the listener
     lg-buddy-input-listen --list    show which devices count as physical
+
+Settings come from the environment (the systemd unit loads lg-buddy.env). For a
+manual run, export them first.
 """
 import os
 import select
@@ -28,7 +31,7 @@ IDLE_SECS = float(os.environ.get("IDLE_SECS") or 60)
 SYSFS = os.environ.get("LG_BUDDY_SYSFS", "/sys/class/input")
 DEVDIR = os.environ.get("LG_BUDDY_DEVDIR", "/dev/input")
 STAMP = os.environ.get("LG_BUDDY_STAMP", "/run/lg-buddy/physical-input")
-RESCAN_SECS = 5  # how soon a newly plugged-in device is picked up
+RESCAN_SECS = float(os.environ.get("LG_BUDDY_RESCAN_SECS") or 5)  # how soon a newly plugged-in device is picked up
 
 EV_KEY, EV_REL = 1, 2
 KEY_SPACE, REL_X = 57, 0
@@ -68,7 +71,8 @@ def ignored_because(node):
         return "firmware display events"
     if "/devices/virtual/" in path:
         # Software-made. The exception is a Bluetooth keyboard or mouse, which
-        # BlueZ also creates through the kernel's uhid.
+        # BlueZ also creates through the kernel's uhid. (With the kernel's own
+        # hidp driver it sits below the Bluetooth adapter, so it isn't virtual.)
         bluetooth = (
             "/devices/virtual/misc/uhid/" in path
             and int(read(device, "id", "bustype") or "0", 16) == BUS_BLUETOOTH
@@ -111,20 +115,20 @@ def touch(when):
 
 
 def active(fd):
-    """Drain a device. True on a key press or motion, None if it is gone."""
-    result = False
+    """Drain a device: (saw a key press or motion, device is gone)."""
+    seen = False
     while True:
         try:
             data = os.read(fd, EVENT.size * 64)
         except BlockingIOError:
-            return result
+            return seen, False
         except OSError:
-            return None
+            return seen, True
         if not data:
-            return None
+            return seen, True
         for _, _, kind, _, value in EVENT.iter_unpack(data[: len(data) // EVENT.size * EVENT.size]):
             if kind == EV_REL or (kind == EV_KEY and value):
-                result = True
+                seen = True
 
 
 def listen():
@@ -140,13 +144,12 @@ def listen():
             next_scan = now + RESCAN_SECS
         seen = False
         for fd, _ in poller.poll(max(0, next_scan - now) * 1000):
-            result = active(fd)
-            if result is None:
+            used, gone = active(fd)
+            seen = seen or used
+            if gone:
                 poller.unregister(fd)
                 os.close(fd)
                 del watched[fd]
-            elif result:
-                seen = True
         if wake is not None and wake.poll() is not None:
             wake = None
         if not seen:
