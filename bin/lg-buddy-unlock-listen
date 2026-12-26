@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lg-buddy-unlock-listen — wake the TV when the desktop session is unlocked.
+# lg-buddy-unlock-listen — wake the TV when the session is unlocked at the desk.
 #
 # Runs as a per-user systemd service inside the graphical session. The host
 # only fires suspend/resume events when it actually sleeps; an idle screen
@@ -8,7 +8,10 @@
 # desktop with a keypress.
 #
 # Listens for the freedesktop ScreenSaver ActiveChanged signal: active=true
-# on lock, active=false on unlock. On unlock → `lg-buddy on`.
+# on lock, active=false on unlock. On unlock → `lg-buddy on`, unless nobody
+# touched a physical input device in the last minute: then the unlock came from a
+# remote session and the TV is left alone. A fingerprint reader isn't an input
+# device, so an unlock with only a fingerprint counts as remote too.
 #
 # KDE exports the interface on two object paths (/ScreenSaver and
 # /org/freedesktop/ScreenSaver) and emits every signal on both, so act only
@@ -16,6 +19,16 @@
 set -euo pipefail
 
 LG_BUDDY="${LG_BUDDY_BIN:-/opt/lg-buddy/bin/lg-buddy}"
+STAMP="${LG_BUDDY_STAMP:-/run/lg-buddy/physical-input}"
+
+# The input listener sets STAMP's mtime on physical input. No STAMP means it
+# isn't running or has no device to watch, so assume someone is at the desk.
+# The minute covers typing a password. It is unrelated to IDLE_SECS.
+at_desk() {
+  local last
+  last="$(stat -c %Y "$STAMP" 2>/dev/null)" || return 0
+  [ $(($(date +%s) - last)) -le 60 ]
+}
 
 # `false` (unlocked) anywhere in the signal line triggers a wake. ActiveChanged
 # carries a single boolean, so this is unambiguous.
@@ -28,7 +41,11 @@ gdbus monitor --session --dest org.freedesktop.ScreenSaver 2>/dev/null \
           *ActiveChanged*false*)
             [ "$state" = unlocked ] && continue
             state=unlocked
-            "$LG_BUDDY" on </dev/null || true
+            if at_desk; then
+              "$LG_BUDDY" on </dev/null || true
+            else
+              echo "lg-buddy: unlocked without physical input, leaving the TV alone"
+            fi
             ;;
         esac
       done
