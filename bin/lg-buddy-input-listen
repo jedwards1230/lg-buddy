@@ -32,6 +32,7 @@ IDLE_SECS = float(os.environ.get("IDLE_SECS", "").split("#")[0].strip() or 60)
 SYSFS = os.environ.get("LG_BUDDY_SYSFS", "/sys/class/input")
 DEVDIR = os.environ.get("LG_BUDDY_DEVDIR", "/dev/input")
 STAMP = os.environ.get("LG_BUDDY_STAMP", "/run/lg-buddy/physical-input")
+WAKE_TIMEOUT = os.environ.get("LG_BUDDY_WAKE_TIMEOUT") or "180"  # seconds
 RESCAN_SECS = float(os.environ.get("LG_BUDDY_RESCAN_SECS") or 5)  # how soon a newly plugged-in device is picked up
 
 EV_KEY, EV_REL = 1, 2
@@ -110,9 +111,12 @@ def rescan(watched, poller):
 
 
 def touch(when):
-    with open(STAMP, "a", encoding="utf-8"):
-        pass
-    os.utime(STAMP, (when, when))
+    try:
+        with open(STAMP, "a", encoding="utf-8"):
+            pass
+        os.utime(STAMP, (when, when))
+    except OSError:
+        pass  # waking still works, and no STAMP means "assume someone is here"
 
 
 def active(fd):
@@ -160,7 +164,11 @@ def listen():
         touch(time.time())
         # Don't wait for the command: typing a password must keep STAMP fresh.
         if idle >= IDLE_SECS and wake is None:
-            wake = subprocess.Popen([LG_BUDDY, "wake"], stdin=subprocess.DEVNULL)
+            # `timeout` ends a hung command, which would block every later wake,
+            # and turns a missing LG_BUDDY into a logged error instead of a crash.
+            wake = subprocess.Popen(
+                ["timeout", "-k", "5", WAKE_TIMEOUT, LG_BUDDY, "wake"], stdin=subprocess.DEVNULL
+            )
 
 
 def main():

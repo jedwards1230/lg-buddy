@@ -238,6 +238,29 @@ event event1 1 1
 check "second wake after IDLE_SECS" until_true '[ "$(calls wake)" = 2 ]'
 stop_listener
 
+start "wake command hangs" Active
+stub hanging-lg-buddy <<<$'#!/bin/sh\necho "$*" >>"$WORK/calls"; exec tail -f /dev/null'
+LG_BUDDY_WAKE_TIMEOUT=0.5 LG_BUDDY_SYSFS="$SYS/class/input" LG_BUDDY_DEVDIR="$DEV" \
+  LG_BUDDY_BIN="$WORK/stubs/hanging-lg-buddy" IDLE_SECS=1 \
+  "$ROOT/bin/lg-buddy-input-listen" >"$WORK/listener.log" 2>&1 &
+listener=$!
+until_true "[ -e '$LG_BUDDY_STAMP' ]"
+event event1 1 1; until_true '[ "$(calls wake)" = 1 ]'
+command -p sleep 1.2
+event event1 1 1
+check "the next wake still runs" until_true '[ "$(calls wake)" = 2 ]'
+stop_listener
+
+start "lg-buddy is missing" Active
+LG_BUDDY_SYSFS="$SYS/class/input" LG_BUDDY_DEVDIR="$DEV" LG_BUDDY_BIN="$WORK/nope" \
+  "$ROOT/bin/lg-buddy-input-listen" >"$WORK/listener.log" 2>&1 &
+listener=$!
+until_true "[ -e '$LG_BUDDY_STAMP' ]"
+event event1 1 1
+check "the error is logged" until_true "grep -q nope '$WORK/listener.log'"
+check "the listener keeps running" kill -0 "$listener"
+stop_listener
+
 start "keyboard plugged in later" Active
 rm "$SYS"/class/input/event{1,2,5,9,11,12}
 LG_BUDDY_SYSFS="$SYS/class/input" LG_BUDDY_DEVDIR="$DEV" LG_BUDDY_BIN="$WORK/stubs/fake-lg-buddy" \
