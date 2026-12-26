@@ -253,11 +253,11 @@ stop_listener
 
 start "lg-buddy is missing" Active
 LG_BUDDY_SYSFS="$SYS/class/input" LG_BUDDY_DEVDIR="$DEV" LG_BUDDY_BIN="$WORK/nope" \
-  "$ROOT/bin/lg-buddy-input-listen" >"$WORK/listener.log" 2>&1 &
+  LG_BUDDY_RESCAN_SECS=0.2 "$ROOT/bin/lg-buddy-input-listen" >"$WORK/listener.log" 2>&1 &
 listener=$!
 until_true "[ -e '$LG_BUDDY_STAMP' ]"
 event event1 1 1
-check "the error is logged" until_true "grep -q nope '$WORK/listener.log'"
+check "the error is logged" until_true "grep -q 'nope wake failed (exit code 127)' '$WORK/listener.log'"
 check "the listener keeps running" kill -0 "$listener"
 stop_listener
 

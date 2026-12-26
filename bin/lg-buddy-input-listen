@@ -156,6 +156,8 @@ def listen():
                 os.close(fd)
                 del watched[fd]
         if wake is not None and wake.poll() is not None:
+            if wake.returncode:  # 124: timed out, 126 or 127: could not run
+                log(f"{LG_BUDDY} wake failed (exit code {wake.returncode})")
             wake = None
         if not seen:
             continue
@@ -165,7 +167,7 @@ def listen():
         # Don't wait for the command: typing a password must keep STAMP fresh.
         if idle >= IDLE_SECS and wake is None:
             # `timeout` ends a hung command, which would block every later wake,
-            # and turns a missing LG_BUDDY into a logged error instead of a crash.
+            # and turns a missing LG_BUDDY into an exit code instead of a crash.
             wake = subprocess.Popen(
                 ["timeout", "-k", "5", WAKE_TIMEOUT, LG_BUDDY, "wake"], stdin=subprocess.DEVNULL
             )
