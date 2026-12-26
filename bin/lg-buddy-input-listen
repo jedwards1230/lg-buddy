@@ -27,7 +27,8 @@ import sys
 import time
 
 LG_BUDDY = os.environ.get("LG_BUDDY_BIN", "/opt/lg-buddy/bin/lg-buddy")
-IDLE_SECS = float(os.environ.get("IDLE_SECS") or 60)
+# systemd keeps an inline "# comment" as part of the value, so cut it off.
+IDLE_SECS = float(os.environ.get("IDLE_SECS", "").split("#")[0].strip() or 60)
 SYSFS = os.environ.get("LG_BUDDY_SYSFS", "/sys/class/input")
 DEVDIR = os.environ.get("LG_BUDDY_DEVDIR", "/dev/input")
 STAMP = os.environ.get("LG_BUDDY_STAMP", "/run/lg-buddy/physical-input")

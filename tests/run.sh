@@ -231,7 +231,7 @@ check "a physical key still wakes after remote input" until_true '[ "$(calls wak
 stop_listener
 
 start "idle again" Active
-listener 1
+listener "1  # inline comment, as systemd passes it"
 event event1 1 1; until_true '[ "$(calls wake)" = 1 ]'
 command -p sleep 1.2
 event event1 1 1
