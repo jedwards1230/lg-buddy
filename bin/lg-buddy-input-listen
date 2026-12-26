@@ -1,23 +1,176 @@
-#!/usr/bin/env bash
-# lg-buddy-input-listen — wake the TV on the first keypress or mouse move.
-#
-# Runs as a per-user systemd service inside the graphical session. The unlock
-# hook only fires once the password has been entered, which you can't do while
-# the lock screen is on a TV that is off. This listens for input itself.
-#
-# swayidle uses the compositor's ext-idle-notify protocol, which also reports
-# input while the session is locked and needs no access to /dev/input. After
-# IDLE_SECS without input, the next input runs `lg-buddy wake`, a no-op when
-# the TV is already on.
-set -euo pipefail
+#!/usr/bin/env python3
+"""lg-buddy-input-listen: wake the TV on the first physical input at the desk.
 
-CONFIG="${LG_BUDDY_ENV:-/etc/lg-buddy/lg-buddy.env}"
-# shellcheck source=/dev/null
-[ -r "$CONFIG" ] && . "$CONFIG"
+Runs as a system service, so it also works on the login screen. Reads the
+kernel input devices directly, because the compositor reports remote input
+(Sunshine, remote desktop) and real input as the same thing.
 
-LG_BUDDY="${LG_BUDDY_BIN:-/opt/lg-buddy/bin/lg-buddy}"
+After IDLE_SECS without physical input, the next key press or mouse move runs
+`lg-buddy wake`, a no-op when the TV is already on. Event contents are never
+stored or logged.
 
-# -w: swayidle waits for the wake command to exit before handling the next
-# event. Overlap with the unlock hook is handled by the lock in lg-buddy.
-# -C /dev/null: ignore any personal swayidle config.
-exec swayidle -w -C /dev/null timeout "${IDLE_SECS:-60}" true resume "$LG_BUDDY wake"
+The time of the last physical input is kept as the mtime of STAMP, which the
+unlock listener reads. STAMP only exists while this runs and has a physical
+device to watch.
+
+    lg-buddy-input-listen           run the listener
+    lg-buddy-input-listen --list    show which devices count as physical
+"""
+import os
+import select
+import struct
+import subprocess
+import sys
+import time
+
+LG_BUDDY = os.environ.get("LG_BUDDY_BIN", "/opt/lg-buddy/bin/lg-buddy")
+IDLE_SECS = float(os.environ.get("IDLE_SECS") or 60)
+SYSFS = os.environ.get("LG_BUDDY_SYSFS", "/sys/class/input")
+DEVDIR = os.environ.get("LG_BUDDY_DEVDIR", "/dev/input")
+STAMP = os.environ.get("LG_BUDDY_STAMP", "/run/lg-buddy/physical-input")
+RESCAN_SECS = 5  # how soon a newly plugged-in device is picked up
+
+EV_KEY, EV_REL = 1, 2
+KEY_SPACE, REL_X = 57, 0
+BUS_BLUETOOTH = 5
+EVENT = struct.Struct("llHHi")  # struct input_event
+WORD_BITS = struct.calcsize("l") * 8
+
+
+def log(message):
+    print(f"lg-buddy: {message}", flush=True)
+
+
+def read(*parts):
+    try:
+        with open(os.path.join(*parts), encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def has_bit(device, kind, bit):
+    """Test a bit in a sysfs capability bitmap (hex words, highest first)."""
+    words = read(device, "capabilities", kind).split()[::-1]
+    index, shift = divmod(bit, WORD_BITS)
+    return index < len(words) and bool(int(words[index], 16) >> shift & 1)
+
+
+def ignored_because(node):
+    """Why an event node doesn't count as someone at the desk, or None."""
+    path = os.path.realpath(os.path.join(SYSFS, node))
+    device = os.path.join(path, "device")
+    if not (has_bit(device, "ev", EV_KEY) or has_bit(device, "ev", EV_REL)):
+        return "no keys or motion"
+    if "/rc/rc" in path:
+        return "TV remote (HDMI-CEC) or infrared"
+    if "/acpi.video_bus." in path:
+        return "firmware display events"
+    if "/devices/virtual/" in path:
+        # Software-made. The exception is a Bluetooth keyboard or mouse, which
+        # BlueZ also creates through the kernel's uhid.
+        bluetooth = (
+            "/devices/virtual/misc/uhid/" in path
+            and int(read(device, "id", "bustype") or "0", 16) == BUS_BLUETOOTH
+            and (has_bit(device, "key", KEY_SPACE) or has_bit(device, "rel", REL_X))
+        )
+        if not bluetooth:
+            return "virtual"
+    return None
+
+
+def nodes():
+    try:
+        found = [n for n in os.listdir(SYSFS) if n.startswith("event")]
+    except OSError:
+        return []
+    return sorted(found, key=lambda n: (len(n), n))
+
+
+def rescan(watched, poller):
+    """Open new physical devices. `watched` maps fd to node name."""
+    for node in set(nodes()) - set(watched.values()):
+        if ignored_because(node):
+            continue
+        try:
+            fd = os.open(os.path.join(DEVDIR, node), os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue  # gone again, or not ready yet: the next scan retries
+        watched[fd] = node
+        poller.register(fd, select.POLLIN)
+    if not watched and os.path.exists(STAMP):
+        os.unlink(STAMP)  # can't tell anymore
+    elif watched and not os.path.exists(STAMP):
+        touch(0)  # nobody at the desk so far
+
+
+def touch(when):
+    with open(STAMP, "a", encoding="utf-8"):
+        pass
+    os.utime(STAMP, (when, when))
+
+
+def active(fd):
+    """Drain a device. True on a key press or motion, None if it is gone."""
+    result = False
+    while True:
+        try:
+            data = os.read(fd, EVENT.size * 64)
+        except BlockingIOError:
+            return result
+        except OSError:
+            return None
+        if not data:
+            return None
+        for _, _, kind, _, value in EVENT.iter_unpack(data[: len(data) // EVENT.size * EVENT.size]):
+            if kind == EV_REL or (kind == EV_KEY and value):
+                result = True
+
+
+def listen():
+    poller = select.poll()
+    watched = {}
+    last = -IDLE_SECS  # monotonic time of the last input: start out idle
+    next_scan = 0.0
+    wake = None
+    while True:
+        now = time.monotonic()
+        if now >= next_scan:
+            rescan(watched, poller)
+            next_scan = now + RESCAN_SECS
+        seen = False
+        for fd, _ in poller.poll(max(0, next_scan - now) * 1000):
+            result = active(fd)
+            if result is None:
+                poller.unregister(fd)
+                os.close(fd)
+                del watched[fd]
+            elif result:
+                seen = True
+        if wake is not None and wake.poll() is not None:
+            wake = None
+        if not seen:
+            continue
+        now = time.monotonic()
+        idle, last = now - last, now
+        touch(time.time())
+        # Don't wait for the command: typing a password must keep STAMP fresh.
+        if idle >= IDLE_SECS and wake is None:
+            wake = subprocess.Popen([LG_BUDDY, "wake"], stdin=subprocess.DEVNULL)
+
+
+def main():
+    if sys.argv[1:] == ["--list"]:
+        for node in nodes():
+            why = ignored_because(node)
+            name = read(os.path.realpath(os.path.join(SYSFS, node)), "device", "name")
+            print(f"{'ignored' if why else 'physical'}\t{node}\t{name}{f' ({why})' if why else ''}")
+        return
+    if sys.argv[1:]:
+        sys.exit("usage: lg-buddy-input-listen [--list]")
+    log(f"watching for physical input (idle time {IDLE_SECS:g}s)")
+    listen()
+
+
+if __name__ == "__main__":
+    main()

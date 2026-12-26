@@ -9,8 +9,8 @@ Keep an LG WebOS TV in sync with a Linux host's power and session state. Bash CL
 Three scripts in `bin/`:
 
 - **`lg-buddy`** — the single entry point called by every trigger. Talks to the TV over the WebOS WebSocket API via `bscpylgtv`; sends Wake-on-LAN packets for cold-start. Five subcommands: `on`, `wake`, `off`, `sync-input`, `status`.
-- **`lg-buddy-unlock-listen`** — a long-running daemon (user systemd service) that monitors the freedesktop `ScreenSaver.ActiveChanged` D-Bus signal and calls `lg-buddy on` on unlock. Covers the idle-lock / unlock path, which is not a power event and therefore not handled by the sleep/resume hooks.
-- **`lg-buddy-input-listen`** — a long-running user service wrapping `swayidle`; calls `lg-buddy wake` on the first input after `IDLE_SECS` idle, including on the lock screen.
+- **`lg-buddy-unlock-listen`** — a long-running daemon (user systemd service) that monitors the freedesktop `ScreenSaver.ActiveChanged` D-Bus signal and calls `lg-buddy on` on unlock, unless the unlock came from a remote session. Covers the idle-lock / unlock path, which is not a power event and therefore not handled by the sleep/resume hooks.
+- **`lg-buddy-input-listen`** — a long-running system service (Python, standard library only) that reads the physical input devices; calls `lg-buddy wake` on the first keypress or mouse move after `IDLE_SECS` idle, including on the lock and login screens. `--list` shows which devices count as physical.
 
 ## Commands
 
@@ -41,8 +41,8 @@ Steps are in the [README](README.md#install).
 | `lg-buddy.service` (system) | boot / shutdown | `lg-buddy on` / `lg-buddy off` |
 | `lg-buddy-wake.service` (system) | resume from any sleep state | `lg-buddy on` |
 | `systemd/system-sleep/lg-buddy` (sleep hook) | pre-suspend/hibernate | `lg-buddy off` |
-| `lg-buddy-unlock.service` (user) | session unlock (D-Bus signal) | `lg-buddy on` |
-| `lg-buddy-input.service` (user) | first input after `IDLE_SECS` idle (`swayidle`) | `lg-buddy wake` |
+| `lg-buddy-unlock.service` (user) | session unlock (D-Bus signal) with physical input in the last minute | `lg-buddy on` |
+| `lg-buddy-input.service` (system) | first physical input after `IDLE_SECS` idle | `lg-buddy wake` |
 
 The `on` path: if TV is already active, re-select input only. If off, spray `WOL_COUNT` WOL packets (2 s apart), wait 6 s for the panel to boot, then retry `set_input` up to `INPUT_RETRIES` times (re-sending WOL on each retry). The `off` path is a no-op if `systemctl list-jobs` shows a queued start job for `reboot.target`, `kexec.target` or `soft-reboot.target`.
 
@@ -53,7 +53,10 @@ The `on` path: if TV is already active, re-select input only. If off, spray `WOL
 - **Unmount order**: `off` at shutdown needs `PAIRING_DB`, so `lg-buddy.service` must stop before that drive is unmounted. `WantsMountsFor=` in the unit covers the `lg-buddy.env.example` path. `After=local-fs.target` would not: `nofail` mounts are not ordered before it.
 - **Unreachable is not off**: the TV keeps answering on the network while it is off. No answer means its state is unknown, so `off` fails instead of reporting success.
 - **Two unlock signals**: KDE emits `ActiveChanged` on two object paths, so the unlock listener acts only on a state change.
+- **Only someone at the desk wakes the TV**: Sunshine creates its keyboard and mouse under `/sys/devices/virtual/`, and remote desktop input never reaches `/dev/input`, so neither counts. Don't go back to `swayidle` for this: the compositor reports remote and physical input alike. Bluetooth keyboards and mice are the exception that also lives under `virtual` (BlueZ uses `uhid`). A key remapper that grabs the real device (`keyd`, `kmonad`) would hide it from the listener.
+- **`/run/lg-buddy/physical-input`**: its mtime is the last physical input. If it is missing, the unlock listener can't tell and wakes the TV.
+- **Boot and resume always run `on`**, including Wake-on-LAN wakes. No signal has been shown to tell a LAN wake from the power button on desktop-1. Its SMBIOS wake-up type reads `Power Switch` even after a software reboot.
 - **Session unlock vs power events**: idle screen-lock and unlock are NOT power/resume events — `lg-buddy-wake.service` and the sleep hook never fire for them. `lg-buddy-unlock-listen` exists specifically to cover this gap via D-Bus `ScreenSaver.ActiveChanged`.
 - **Unlock is too late for a dark TV**: `ActiveChanged` fires only after the password is entered. `lg-buddy-input-listen` wakes the TV on the keypress before that. Don't rely on the TV waking itself when the video signal returns; that stopped working on desktop-1.
 - **Config is gitignored**: `*.env` is in `.gitignore` (with `!*.env.example` exception). Never commit actual credentials or IP/MAC addresses.
-- **No build step**: pure Bash, no compilation. `tests/run.sh` runs the scripts offline against a fake TV command and runs on every PR (`test.yml`).
+- **No build step**: Bash and one Python script, no compilation. `tests/run.sh` runs the scripts offline against a fake TV command and runs on every PR (`test.yml`).

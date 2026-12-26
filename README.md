@@ -27,8 +27,8 @@ lg-buddy status      print the TV power state
 | `lg-buddy.service` (boot / shutdown) | `on` / `off` |
 | `lg-buddy-wake.service` (resume from any sleep state) | `on` |
 | `system-sleep/lg-buddy` (pre-suspend/hibernate) | `off` |
-| `lg-buddy-unlock.service` (user session, on unlock) | `on` |
-| `lg-buddy-input.service` (user session, first keypress or mouse move after `IDLE_SECS` idle) | `wake` |
+| `lg-buddy-unlock.service` (user session, on unlock at the desk) | `on` |
+| `lg-buddy-input.service` (first physical keypress or mouse move after `IDLE_SECS` idle) | `wake` |
 
 `on` is idempotent: if the TV is already on it only re-selects the input;
 if it's off it sends `WOL_COUNT` wake packets, waits for the panel to boot,
@@ -37,11 +37,14 @@ time in case a packet was dropped mid-boot). `off` leaves the TV on if the host
 is rebooting (including kexec and soft-reboot), and exits non-zero if the TV
 can't be reached, since its state is then unknown.
 
-`lg-buddy-input.service` needs [`swayidle`](https://github.com/swaywm/swayidle)
-and a Wayland compositor with `ext-idle-notify` (KWin and wlroots have it). It
-works on the lock screen, where the unlock hook can't help: you can't type a
-password into a screen you can't see. Injected input, such as a remote desktop
-or game-streaming client, counts as input and wakes the TV too.
+`lg-buddy-input.service` reads the physical keyboards and mice directly, so it
+works on the lock and login screens, where the unlock hook can't help: you
+can't type a password into a screen you can't see.
+
+Remote use of a running host leaves the TV alone. Input from Sunshine or a
+remote desktop doesn't count, and neither does unlocking from one. Run
+`lg-buddy-input-listen --list` to see which devices count as physical. Booting
+or resuming the host always turns the TV on, even when Wake-on-LAN did it.
 
 ## Install
 
@@ -67,7 +70,7 @@ sudo /opt/lg-buddy/venv/bin/pip install bscpylgtv
 sudo cp lg-buddy.env.example /etc/lg-buddy/lg-buddy.env
 
 # 3. Install the system units, the sleep hook and the user units
-sudo cp systemd/lg-buddy.service systemd/lg-buddy-wake.service /etc/systemd/system/
+sudo cp systemd/*.service /etc/systemd/system/
 sudo install -Dm755 systemd/system-sleep/lg-buddy /usr/lib/systemd/system-sleep/lg-buddy
 mkdir -p ~/.config/systemd/user
 cp systemd/user/*.service ~/.config/systemd/user/
@@ -87,10 +90,18 @@ Then enable everything, from inside the graphical session. This turns the TV on:
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now lg-buddy.service
+sudo systemctl enable --now lg-buddy.service lg-buddy-input.service
 sudo systemctl enable lg-buddy-wake.service
 systemctl --user daemon-reload
-systemctl --user enable --now lg-buddy-unlock.service lg-buddy-input.service
+systemctl --user enable --now lg-buddy-unlock.service
+```
+
+Upgrading from v0.3.0 or older: the input listener used to be a user unit. Remove it:
+
+```bash
+systemctl --user disable --now lg-buddy-input.service
+rm ~/.config/systemd/user/lg-buddy-input.service
+systemctl --user daemon-reload
 ```
 
 ## Config
@@ -102,7 +113,7 @@ systemctl --user enable --now lg-buddy-unlock.service lg-buddy-input.service
 | `PAIRING_DB` | WebOS pairing token DB (keep on a wipe-surviving partition) |
 | `BSCPYLGTV` | path to the `bscpylgtv` CLI |
 | `WOL_COUNT` / `INPUT_RETRIES` | cold-start tuning |
-| `IDLE_SECS` | seconds without input before the next keypress or mouse move checks the TV (default 60) |
+| `IDLE_SECS` | seconds without physical input before the next keypress or mouse move checks the TV (default 60) |
 
 ## Contributing
 

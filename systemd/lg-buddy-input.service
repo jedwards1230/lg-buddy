@@ -1,0 +1,16 @@
+[Unit]
+Description=LG WebOS TV wake on physical keyboard/mouse input
+# After the boot `on`, which also means stopping before the shutdown `off`.
+After=lg-buddy.service
+
+[Service]
+EnvironmentFile=-/etc/lg-buddy/lg-buddy.env
+ExecStart=/opt/lg-buddy/bin/lg-buddy-input-listen
+# Holds the time of the last physical input. Removed when the service stops.
+RuntimeDirectory=lg-buddy
+NoNewPrivileges=yes
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

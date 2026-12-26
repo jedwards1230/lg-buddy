@@ -1,28 +1,27 @@
 # Contributing to lg-buddy
 
-`lg-buddy` keeps an LG WebOS TV in sync with a Linux host's power and session state — a pure Bash CLI plus systemd units, no compiled artifacts. All changes go through the workflow below.
+`lg-buddy` keeps an LG WebOS TV in sync with a Linux host's power and session state — a Bash CLI, a Python input listener and systemd units, no compiled artifacts. All changes go through the workflow below.
 
 ## Prerequisites
 
 - `bash`
-- `python3` with [`bscpylgtv`](https://github.com/chros73/bscpylgtv) — the WebOS control library the scripts shell out to
+- `python3`, for the input listener, and with [`bscpylgtv`](https://github.com/chros73/bscpylgtv) — the WebOS control library the scripts shell out to
 - `wakeonlan` (cold-start WOL) and `gdbus` (the unlock listener's D-Bus monitor) — both invoked directly by the scripts
 - `flock` (util-linux) — keeps `on`, `wake` and `off` from overlapping
-- `swayidle` — the input listener's idle/resume source (Wayland)
 - `systemd` — to exercise the units and the sleep hook
 - A reachable LG WebOS TV with a saved pairing DB (and a running graphical session, for the unlock path) to exercise behavior end-to-end
 - `shellcheck` (optional, recommended) — to lint the scripts locally
 
 ## Build, test & lint
 
-This is pure Bash with no build step. CI runs `tests/run.sh` and an automated review on every PR; there is no lint job. Before pushing, run the tests, lint the scripts and smoke-test the paths your change touches. Point `LG_BUDDY_ENV` at your own env file — the installed `/etc/lg-buddy/lg-buddy.env` won't exist until after a deploy:
+This is Bash and Python with no build step. CI runs `tests/run.sh` and an automated review on every PR; there is no lint job. Before pushing, run the tests, lint the scripts and smoke-test the paths your change touches. Point `LG_BUDDY_ENV` at your own env file — the installed `/etc/lg-buddy/lg-buddy.env` won't exist until after a deploy:
 
 ```bash
 # Offline tests: a fake TV command and stubbed system tools, so no TV needed
 tests/run.sh
 
 # Lint the shell scripts locally (recommended; not run in CI)
-shellcheck bin/lg-buddy bin/lg-buddy-unlock-listen bin/lg-buddy-input-listen tests/run.sh
+shellcheck bin/lg-buddy bin/lg-buddy-unlock-listen tests/run.sh
 
 # Copy the example and fill in your TV's details (TV_IP, TV_MAC, TV_INPUT, PAIRING_DB)
 cp lg-buddy.env.example /tmp/lg-buddy.env
@@ -47,6 +46,7 @@ Keep documentation current as part of the change, not as a follow-up — update 
 - Run `tests/run.sh`, lint with `shellcheck` and smoke-test the subcommand(s) your change affects against a real TV.
 - For systemd unit or sleep-hook changes, run `sudo systemctl daemon-reload` and invoke the unit/hook manually (e.g. `sudo /lib/systemd/system-sleep/lg-buddy pre`) to confirm it's recognized and fires.
 - For unlock-listener changes, verify it fires on unlock in a running graphical session.
+- For input-listener changes, check that `bin/lg-buddy-input-listen --list` sorts your devices correctly.
 - Never commit real credentials or the TV's IP/MAC — `*.env` is gitignored (only `*.env.example` is tracked).
 
 ## Branching & commits

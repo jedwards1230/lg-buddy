@@ -200,7 +200,8 @@ jobs:
             echo "\`/etc/lg-buddy/lg-buddy.env\`, install the units from \`systemd/\`, then enable:"
             echo ""
             echo '```bash'
-            echo "systemctl enable --now lg-buddy.service lg-buddy-wake.service"
+            echo "systemctl enable --now lg-buddy.service lg-buddy-input.service"
+            echo "systemctl enable lg-buddy-wake.service"
             echo "systemctl --user enable --now lg-buddy-unlock.service   # in the graphical session"
             echo '```'
             echo ""
