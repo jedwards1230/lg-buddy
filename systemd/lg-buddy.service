@@ -3,7 +3,12 @@ Description=LG WebOS TV power sync (boot on / shutdown off)
 After=network-online.target
 Wants=network-online.target
 Conflicts=shutdown.target
+Before=shutdown.target
 DefaultDependencies=no
+# `off` needs PAIRING_DB, so stop before its drive is unmounted. This is the
+# lg-buddy.env.example path; for another mount, add a drop-in with its path.
+# No effect if the path isn't on a separate mount.
+WantsMountsFor=/mnt/nvme1/lg-buddy
 
 [Service]
 Type=oneshot

@@ -7,7 +7,8 @@
 #   lg-buddy on          wake the TV (or just set the input if already on)
 #   lg-buddy wake        wake the TV only if it's off (never touches the input
 #                        of a TV that is already on)
-#   lg-buddy off         power the TV off (skipped if the host is rebooting)
+#   lg-buddy off         power the TV off (skipped if the host is rebooting;
+#                        exit 1 if the TV can't be reached or refuses)
 #   lg-buddy sync-input   switch input only, if the TV is already on
 #   lg-buddy status      print the TV power state (exit 1 if unreachable)
 set -euo pipefail
@@ -27,9 +28,17 @@ CONFIG="${LG_BUDDY_ENV:-/etc/lg-buddy/lg-buddy.env}"
 log() { echo "lg-buddy: $*"; }
 
 tv()        { "$BSCPYLGTV" -p "$PAIRING_DB" "$TV_IP" "$@"; }
-tv_active() { tv get_power_state 2>/dev/null | grep -q "'state': 'Active'"; }
+is_active() { grep -q "'state': 'Active'" <<<"$1"; }
+tv_active() { is_active "$(tv get_power_state 2>/dev/null)"; }
 wol()       { wakeonlan "$TV_MAC" >/dev/null 2>&1 || true; }
-rebooting() { journalctl -u reboot.target -n 1 --no-pager 2>/dev/null | grep -q "Reached target Reboot"; }
+
+# While the host goes down, the target it is heading for has a queued start job
+# that only finishes after every service has stopped, so it is always visible
+# from ExecStop. kexec and soft-reboot also come straight back up.
+rebooting() {
+  grep -qE '(^|[[:space:]])(reboot|kexec|soft-reboot)\.target[[:space:]]+start([[:space:]]|$)' \
+    <<<"$(systemctl list-jobs --no-legend --plain 2>/dev/null)"
+}
 
 # One on/wake/off at a time. Unlocking right after the waking keypress runs `on` while
 # `wake` is still in progress, and overlapping connections can trip the WebOS
@@ -71,11 +80,17 @@ cmd_off() {
     log "host is rebooting → leaving TV on"
     return 0
   fi
-  if tv_active; then
+  # The TV stays on the network while it is off, so no answer means "unknown".
+  local state
+  state="$(tv get_power_state 2>/dev/null)" || state=""
+  if is_active "$state"; then
     log "powering TV off"
-    tv power_off 2>/dev/null || true
-  else
+    tv power_off 2>/dev/null || { log "power-off failed, the TV may still be on"; return 1; }
+  elif [[ "$state" == *"'state':"* ]]; then
     log "TV already off"
+  else
+    log "TV unreachable, can't confirm it is off"
+    return 1
   fi
 }
 
