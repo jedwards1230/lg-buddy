@@ -202,6 +202,7 @@ jobs:
             echo '```bash'
             echo "systemctl enable --now lg-buddy.service lg-buddy-input.service"
             echo "systemctl enable lg-buddy-wake.service"
+            echo "systemctl enable --now lg-buddy-nightly.timer   # optional: nightly power-off, see the README"
             echo "systemctl --user enable --now lg-buddy-unlock.service   # in the graphical session"
             echo '```'
             echo ""

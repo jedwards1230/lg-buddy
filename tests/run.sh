@@ -14,27 +14,37 @@ ROOT="${LG_BUDDY_ROOT:-$HERE}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/stubs"
-export WORK PATH="$WORK/stubs:$PATH"
+REAL_TIMEOUT="$(command -v timeout)"
+export WORK REAL_TIMEOUT PATH="$WORK/stubs:$PATH"
 
 stub() { cat >"$WORK/stubs/$1"; chmod +x "$WORK/stubs/$1"; }
 
-# The fake TV: $WORK/tv holds its state, or "unreachable".
+# The fake TV: $WORK/tv holds its state, or one that gives no answer:
+# "unreachable", "silent" (until it is woken) or "hanging" (same, but it accepts
+# the connection). $WORK/drop holds how many connections fail first.
 stub faketv <<'EOF'
 #!/usr/bin/env bash
 shift 3 # -p DB IP
 echo "$*" >>"$WORK/calls"
 state="$(cat "$WORK/tv")"
-[ "$state" = unreachable ] && exit 1
+[ "$state" = hanging ] && exec tail -f /dev/null
+drop="$(cat "$WORK/drop" 2>/dev/null || echo 0)"
+if [ "$drop" -gt 0 ] || [ "$state" = unreachable ] || [ "$state" = silent ]; then
+  echo $((drop - 1)) >"$WORK/drop"
+  echo "Connection attempt: 2" # bscpylgtv prints these to stdout
+  exit 1
+fi
 case "$1" in
   get_power_state) echo "{'returnValue': True, 'state': '$state'}" ;;
   power_off) [ -e "$WORK/refuse" ] && exit 1; echo "Active Standby" >"$WORK/tv"; echo None ;;
   *) echo "{'returnValue': True}" ;;
 esac
 EOF
-# A wake packet turns the TV on, unless it is unreachable.
+# A wake packet turns the TV on, unless it is unreachable or the packet is lost.
 stub wakeonlan <<'EOF'
 #!/usr/bin/env bash
 echo wol >>"$WORK/calls"
+[ -e "$WORK/wol-lost" ] && exit 0
 grep -qx unreachable "$WORK/tv" || echo Active >"$WORK/tv"
 EOF
 stub systemctl <<'EOF'
@@ -43,7 +53,7 @@ stub systemctl <<'EOF'
 exit 0
 EOF
 stub journalctl <<<$'#!/bin/sh\nexit 0'
-stub sleep <<<$'#!/bin/sh\nexit 0'
+stub sleep <<<$'#!/bin/sh\necho "sleep $1" >>"$WORK/calls"'
 stub gdbus <<<$'#!/bin/sh\ncat "$WORK/signals"'
 stub fake-lg-buddy <<<$'#!/bin/sh\necho "$*" >>"$WORK/calls"'
 
@@ -59,7 +69,7 @@ EOF
 export LG_BUDDY_ENV="$WORK/env"
 
 failures=0
-start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; rm -f "$WORK/refuse"; }
+start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; rm -f "$WORK/refuse" "$WORK/wol-lost" "$WORK/drop"; }
 run() { out="$("$ROOT/bin/lg-buddy" "$@" 2>&1)"; rc=$?; }
 calls() { grep -cx -- "$1" "$WORK/calls"; }
 check() { # check <description> <command...>
@@ -128,6 +138,60 @@ start "on, TV active" Active
 run on
 check "no wake packet" eq "$(calls wol)" 0
 check "input selected once" eq "$(calls 'set_input HDMI_2')" 1
+
+start "nightly-clean, TV active" Active
+run nightly-clean
+check "no wake packet" eq "$(calls wol)" 0
+check "the input is left alone" eq "$(calls 'set_input HDMI_2')" 0
+check "nothing is powered off" eq "$(calls power_off)" 0
+check "exits 0" eq "$rc" 0
+
+start "nightly-clean, TV in standby" "Active Standby"
+run nightly-clean
+check "one wake packet, then one power-off" eq "$(grep -xE 'wol|power_off' "$WORK/calls" | xargs)" "wol power_off"
+check "logs the state before and after" eq "$(grep -cE "TV state (before|after): .*'Active Standby'" <<<"$out")" 2
+check "exits 0" eq "$rc" 0
+
+start "nightly-clean, TV gives no answer in standby" silent
+run nightly-clean
+check "three spaced tries before the wake packet" eq "$(sed '/^wol$/q' "$WORK/calls" | xargs)" \
+  "get_power_state sleep 5 get_power_state sleep 5 get_power_state wol"
+check "one wake packet, then one power-off" eq "$(grep -xE 'wol|power_off' "$WORK/calls" | xargs)" "wol power_off"
+check "logs that there was no answer" has "TV state before: no answer after 3 tries"
+check "exits 0" eq "$rc" 0
+
+start "nightly-clean, TV accepts connections in standby but never answers" hanging
+stub timeout <<<$'#!/bin/sh\nshift; exec "$REAL_TIMEOUT" 0.5 "$@"' # don't wait the full time
+out="$("$REAL_TIMEOUT" 20 "$ROOT/bin/lg-buddy" nightly-clean 2>&1)"; rc=$?
+rm "$WORK/stubs/timeout"
+check "one wake packet, then one power-off" eq "$(grep -xE 'wol|power_off' "$WORK/calls" | xargs)" "wol power_off"
+check "exits 0" eq "$rc" 0
+
+for drop in 1 2; do
+  start "nightly-clean, TV active but the first $drop of 3 tries fail" Active
+  echo "$drop" >"$WORK/drop"
+  run nightly-clean
+  check "the TV is left alone" eq "$(grep -cxE 'wol|power_off|set_input HDMI_2' "$WORK/calls")" 0
+  check "exits 0" eq "$rc" 0
+done
+
+start "nightly-clean, TV unreachable" unreachable
+run nightly-clean
+check "exits non-zero" eq "$rc" 1
+check "nothing is powered off" eq "$(calls power_off)" 0
+
+start "nightly-clean, TV does not wake" "Active Standby"
+touch "$WORK/wol-lost"
+run nightly-clean
+check "exits non-zero" eq "$rc" 1
+check "says why" has "TV did not turn on"
+check "nothing is powered off" eq "$(calls power_off)" 0
+
+start "nightly-clean, TV refuses" "Active Standby"
+touch "$WORK/refuse"
+run nightly-clean
+check "power-off was tried once" eq "$(calls power_off)" 1
+check "exits non-zero" eq "$rc" 1
 
 # KDE emits each signal on both object paths.
 signal() { printf '%s: org.freedesktop.ScreenSaver.ActiveChanged (%s,)\n' /ScreenSaver "$1" /org/freedesktop/ScreenSaver "$1"; }
@@ -288,6 +352,11 @@ name="lg-buddy.service"; : >"$WORK/calls"; out=""
 db_dir="$(. "$HERE/lg-buddy.env.example" && dirname "$PAIRING_DB")"
 check "stops before the example PAIRING_DB is unmounted" \
   grep -qxE "(Wants|Requires)MountsFor=$db_dir" "$ROOT/systemd/lg-buddy.service"
+
+name="lg-buddy-nightly.timer"
+check "runs every night at 03:00" grep -qx 'OnCalendar=\*-\*-\* 03:00:00' "$ROOT/systemd/lg-buddy-nightly.timer"
+# A missed run would otherwise start at the next boot and turn the TV off.
+check "does not catch up on missed runs" eq "$(grep -ci '^[[:space:]]*Persistent' "$ROOT/systemd/lg-buddy-nightly.timer")" 0
 
 echo
 if [ "$failures" -gt 0 ]; then echo "$failures check(s) failed"; exit 1; fi

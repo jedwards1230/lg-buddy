@@ -7,7 +7,7 @@
 - `bash`
 - `python3`, for the input listener, and with [`bscpylgtv`](https://github.com/chros73/bscpylgtv) — the WebOS control library the scripts shell out to
 - `wakeonlan` (cold-start WOL) and `gdbus` (the unlock listener's D-Bus monitor) — both invoked directly by the scripts
-- `flock` (util-linux) — keeps `on`, `wake` and `off` from overlapping
+- `flock` (util-linux) — keeps `on`, `wake`, `off` and `nightly-clean` from overlapping
 - `systemd` — to exercise the units and the sleep hook
 - A reachable LG WebOS TV with a saved pairing DB (and a running graphical session, for the unlock path) to exercise behavior end-to-end
 - `shellcheck` (optional, recommended) — to lint the scripts locally
@@ -33,6 +33,7 @@ bin/lg-buddy on              # wake + select input
 bin/lg-buddy wake            # wake only if the TV is off
 bin/lg-buddy sync-input      # re-select input (safe if the TV is already on)
 bin/lg-buddy off             # power off
+bin/lg-buddy nightly-clean   # does nothing if the TV is on; otherwise wakes it, then powers it off
 ```
 
 > Watch for the WebOS **1008 throttle** when testing `on`/`off` — rapid reconnects trip it and it doesn't self-clear, so space out repeated runs. Keep `PAIRING_DB` on a persistent path so a lost token doesn't force the TV to re-pair.

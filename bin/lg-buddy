@@ -9,6 +9,10 @@
 #                        of a TV that is already on)
 #   lg-buddy off         power the TV off (skipped if the host is rebooting;
 #                        exit 1 if the TV can't be reached or refuses)
+#   lg-buddy nightly-clean
+#                        give a TV that is off one real power-off, so its panel
+#                        gets a chance to run its own cleaning: wake it, then
+#                        power it off. A TV that is on is left alone.
 #   lg-buddy sync-input   switch input only, if the TV is already on
 #   lg-buddy status      print the TV power state (exit 1 if unreachable)
 set -euo pipefail
@@ -40,7 +44,7 @@ rebooting() {
     <<<"$(systemctl list-jobs --no-legend --plain 2>/dev/null)"
 }
 
-# One on/wake/off at a time. Unlocking right after the waking keypress runs `on` while
+# One on/wake/off/nightly-clean at a time. Unlocking right after the waking keypress runs `on` while
 # `wake` is still in progress, and overlapping connections can trip the WebOS
 # 1008 throttle. An `off` that lands mid-wake would see the TV as already off
 # and leave it on. Locks this script via a read-only fd, so root and user units
@@ -51,12 +55,7 @@ lock_tv() {
   flock -w "$1" 9 || log "could not get the lock (another command running, or flock missing), continuing without it"
 }
 
-cmd_on() {
-  if tv_active; then
-    log "TV already on → input $TV_INPUT"
-    tv set_input "$TV_INPUT" 2>/dev/null || true
-    return 0
-  fi
+cold_start() {
   log "TV off → wake (WOL ×$WOL_COUNT) then input $TV_INPUT"
   for ((i = 0; i < WOL_COUNT; i++)); do wol; sleep 2; done
   sleep 6  # let the panel finish booting before talking to it
@@ -72,8 +71,22 @@ cmd_on() {
   return 1
 }
 
+cmd_on() {
+  if tv_active; then
+    log "TV already on → input $TV_INPUT"
+    tv set_input "$TV_INPUT" 2>/dev/null || true
+    return 0
+  fi
+  cold_start
+}
+
 # Input-triggered: a mouse nudge must not steal the input from a TV in use.
 cmd_wake() { tv_active || cmd_on; }
+
+power_off() {
+  log "powering TV off"
+  tv power_off 2>/dev/null || { log "power-off failed, the TV may still be on"; return 1; }
+}
 
 cmd_off() {
   if rebooting; then
@@ -84,14 +97,53 @@ cmd_off() {
   local state
   state="$(tv get_power_state 2>/dev/null)" || state=""
   if is_active "$state"; then
-    log "powering TV off"
-    tv power_off 2>/dev/null || { log "power-off failed, the TV may still be on"; return 1; }
+    power_off
   elif [[ "$state" == *"'state':"* ]]; then
     log "TV already off"
   else
     log "TV unreachable, can't confirm it is off"
     return 1
   fi
+}
+
+# Prints the power state, or nothing if there is no answer. Capped, because
+# bscpylgtv keeps trying a silent TV for about 20 s and can hang on one that
+# accepts the connection. It prints its connection attempts too, hence the grep.
+quick_state() {
+  timeout 4 "$BSCPYLGTV" -p "$PAIRING_DB" "$TV_IP" get_power_state 2>/dev/null | grep "'state':" || true
+}
+
+# A screen that only blanks on lock leaves the TV in signal-loss standby, so it
+# is never told to power off. bscpylgtv won't send power_off to a TV that isn't
+# on, so it has to be woken first. The sleeps space out connections (1008
+# throttle). Keep a normal run under the 60 s that `wake` waits for the lock.
+cmd_nightly_clean() {
+  local state try
+  for try in 1 2 3; do
+    state="$(quick_state)"
+    [ -n "$state" ] && break
+    [ "$try" = 3 ] || sleep 5
+  done
+  if is_active "$state"; then
+    log "TV is on, so it may be in use → leaving it alone"
+    return 0
+  fi
+  # A TV may stop answering in standby, so silence counts as off. One dropped
+  # connection must not: the TV could be on and in use, hence the retries.
+  log "TV state before: ${state:-no answer after $try tries, probably off}"
+  cold_start || return 1
+  sleep 8
+  # set_input can succeed on a TV that is still in standby.
+  state="$(tv get_power_state 2>/dev/null)" || state=""
+  if ! is_active "$state"; then
+    log "TV did not turn on, so no power-off was sent (state: ${state:-no answer})"
+    return 1
+  fi
+  sleep 2
+  power_off || return 1
+  sleep 8
+  state="$(quick_state)"
+  log "TV state after: ${state:-no answer}"
 }
 
 cmd_sync_input() { tv_active && tv set_input "$TV_INPUT" 2>/dev/null || true; }
@@ -101,7 +153,8 @@ case "${1:-}" in
   on)         lock_tv 60; cmd_on ;;
   wake)       lock_tv 60; cmd_wake ;;
   off)        lock_tv 20; cmd_off ;;  # must fit TimeoutStopSec=30
+  nightly-clean) lock_tv 60; cmd_nightly_clean ;;
   sync-input) cmd_sync_input ;;
   status)     cmd_status ;;
-  *) echo "usage: lg-buddy {on|wake|off|sync-input|status}" >&2; exit 2 ;;
+  *) echo "usage: lg-buddy {on|wake|off|nightly-clean|sync-input|status}" >&2; exit 2 ;;
 esac
