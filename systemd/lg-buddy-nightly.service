@@ -8,4 +8,4 @@ Type=oneshot
 ExecStart=/opt/lg-buddy/bin/lg-buddy nightly-clean
 # A normal run takes under a minute. Worst case: 60 s waiting for the lock, a
 # cold start that uses every retry, and slow connections.
-TimeoutStartSec=240
+TimeoutStartSec=300

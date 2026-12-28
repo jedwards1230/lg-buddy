@@ -18,7 +18,7 @@ Everything routes through a single config-driven script:
 lg-buddy on          wake the TV, or just set the input if it's already on
 lg-buddy wake        wake the TV only if it's off
 lg-buddy off         power off (skipped automatically when the host reboots)
-lg-buddy nightly-clean  wake a TV in standby, then power it off (see below)
+lg-buddy nightly-clean  wake a TV that is off, then power it off (see below)
 lg-buddy sync-input   switch input only, if the TV is already on
 lg-buddy status      print the TV power state
 ```
@@ -60,9 +60,10 @@ checks that it is on, then powers it off. The screen lights up briefly.
 This only triggers a power-off. Whether that makes the panel run its cleaning is
 unconfirmed.
 
-A TV that is already on may be in use, so it is left alone. The command exits
-non-zero if the TV can't be reached, doesn't wake or refuses the power-off, and
-logs the power state before and after.
+A TV that is already on may be in use, so it is left alone. A TV that doesn't
+answer is asked three times, 5 s apart, and then treated as off, since a TV may
+stop answering in standby. The command exits non-zero if the TV doesn't wake or
+refuses the power-off, and logs the power state before and after.
 
 The timer is for hosts that stay on overnight. A run missed while the host was
 off is skipped, but one missed while it was asleep starts on resume and can turn
