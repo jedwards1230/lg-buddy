@@ -1,0 +1,11 @@
+[Unit]
+Description=LG WebOS TV nightly power-off (lets the OLED panel run its cleaning)
+# After the boot `on`, which also means stopping before the shutdown `off`.
+After=lg-buddy.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/lg-buddy/bin/lg-buddy nightly-clean
+# A normal run takes under a minute. Worst case: 60 s waiting for the lock, a
+# cold start that uses every retry, and slow connections.
+TimeoutStartSec=240

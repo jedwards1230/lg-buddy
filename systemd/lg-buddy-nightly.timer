@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly LG WebOS TV power-off
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+# Not persistent on purpose: a run missed while the host was off would start at
+# the next boot and turn the TV off in front of whoever just switched it on.
+
+[Install]
+WantedBy=timers.target

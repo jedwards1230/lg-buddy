@@ -31,10 +31,11 @@ case "$1" in
   *) echo "{'returnValue': True}" ;;
 esac
 EOF
-# A wake packet turns the TV on, unless it is unreachable.
+# A wake packet turns the TV on, unless it is unreachable or the packet is lost.
 stub wakeonlan <<'EOF'
 #!/usr/bin/env bash
 echo wol >>"$WORK/calls"
+[ -e "$WORK/wol-lost" ] && exit 0
 grep -qx unreachable "$WORK/tv" || echo Active >"$WORK/tv"
 EOF
 stub systemctl <<'EOF'
@@ -59,7 +60,7 @@ EOF
 export LG_BUDDY_ENV="$WORK/env"
 
 failures=0
-start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; rm -f "$WORK/refuse"; }
+start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; rm -f "$WORK/refuse" "$WORK/wol-lost"; }
 run() { out="$("$ROOT/bin/lg-buddy" "$@" 2>&1)"; rc=$?; }
 calls() { grep -cx -- "$1" "$WORK/calls"; }
 check() { # check <description> <command...>
@@ -128,6 +129,37 @@ start "on, TV active" Active
 run on
 check "no wake packet" eq "$(calls wol)" 0
 check "input selected once" eq "$(calls 'set_input HDMI_2')" 1
+
+start "nightly-clean, TV active" Active
+run nightly-clean
+check "no wake packet" eq "$(calls wol)" 0
+check "the input is left alone" eq "$(calls 'set_input HDMI_2')" 0
+check "nothing is powered off" eq "$(calls power_off)" 0
+check "exits 0" eq "$rc" 0
+
+start "nightly-clean, TV in standby" "Active Standby"
+run nightly-clean
+check "one wake packet, then one power-off" eq "$(grep -xE 'wol|power_off' "$WORK/calls" | xargs)" "wol power_off"
+check "logs the state before and after" eq "$(grep -cE "TV state (before|after): .*'Active Standby'" <<<"$out")" 2
+check "exits 0" eq "$rc" 0
+
+start "nightly-clean, TV unreachable" unreachable
+run nightly-clean
+check "exits non-zero" eq "$rc" 1
+check "a TV that may be in use is left alone" eq "$(grep -cxE 'wol|power_off' "$WORK/calls")" 0
+
+start "nightly-clean, TV does not wake" "Active Standby"
+touch "$WORK/wol-lost"
+run nightly-clean
+check "exits non-zero" eq "$rc" 1
+check "says why" has "TV did not turn on"
+check "nothing is powered off" eq "$(calls power_off)" 0
+
+start "nightly-clean, TV refuses" "Active Standby"
+touch "$WORK/refuse"
+run nightly-clean
+check "power-off was tried once" eq "$(calls power_off)" 1
+check "exits non-zero" eq "$rc" 1
 
 # KDE emits each signal on both object paths.
 signal() { printf '%s: org.freedesktop.ScreenSaver.ActiveChanged (%s,)\n' /ScreenSaver "$1" /org/freedesktop/ScreenSaver "$1"; }
@@ -288,6 +320,11 @@ name="lg-buddy.service"; : >"$WORK/calls"; out=""
 db_dir="$(. "$HERE/lg-buddy.env.example" && dirname "$PAIRING_DB")"
 check "stops before the example PAIRING_DB is unmounted" \
   grep -qxE "(Wants|Requires)MountsFor=$db_dir" "$ROOT/systemd/lg-buddy.service"
+
+name="lg-buddy-nightly.timer"
+check "runs every night at 03:00" grep -qx 'OnCalendar=\*-\*-\* 03:00:00' "$ROOT/systemd/lg-buddy-nightly.timer"
+# A missed run would otherwise start at the next boot and turn the TV off.
+check "does not catch up on missed runs" eq "$(grep -ci '^[[:space:]]*Persistent' "$ROOT/systemd/lg-buddy-nightly.timer")" 0
 
 echo
 if [ "$failures" -gt 0 ]; then echo "$failures check(s) failed"; exit 1; fi

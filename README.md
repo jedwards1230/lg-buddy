@@ -18,6 +18,7 @@ Everything routes through a single config-driven script:
 lg-buddy on          wake the TV, or just set the input if it's already on
 lg-buddy wake        wake the TV only if it's off
 lg-buddy off         power off (skipped automatically when the host reboots)
+lg-buddy nightly-clean  wake a TV in standby, then power it off (see below)
 lg-buddy sync-input   switch input only, if the TV is already on
 lg-buddy status      print the TV power state
 ```
@@ -29,6 +30,7 @@ lg-buddy status      print the TV power state
 | `system-sleep/lg-buddy` (pre-suspend/hibernate) | `off` |
 | `lg-buddy-unlock.service` (user session, on unlock at the desk) | `on` |
 | `lg-buddy-input.service` (first physical keypress or mouse move after `IDLE_SECS` idle) | `wake` |
+| `lg-buddy-nightly.timer` (every night at 03:00) | `nightly-clean` |
 
 `on` is idempotent: if the TV is already on it only re-selects the input;
 if it's off it sends `WOL_COUNT` wake packets, waits for the panel to boot,
@@ -46,6 +48,25 @@ remote desktop doesn't count, and neither does unlocking from one. Unlocking wit
 only a fingerprint looks the same as a remote unlock, so press a key as well. Run
 `lg-buddy-input-listen --list` to see which devices count as physical. Booting
 or resuming the host always turns the TV on, even when Wake-on-LAN did it.
+
+### Nightly power-off
+
+OLED TVs run an automatic compensation cycle ("pixel cleaning") after they are
+turned off. On a host that never sleeps, the screen only blanks when it locks:
+the TV loses its signal and drops into standby on its own, and is never told to
+power off. `nightly-clean` gives it one real power-off a night: it wakes the TV,
+checks that it is on, then powers it off. The screen lights up briefly.
+
+This only triggers a power-off. Whether that makes the panel run its cleaning is
+unconfirmed.
+
+A TV that is already on may be in use, so it is left alone. The command exits
+non-zero if the TV can't be reached, doesn't wake or refuses the power-off, and
+logs the power state before and after.
+
+The timer is for hosts that stay on overnight. A run missed while the host was
+off is skipped, but one missed while it was asleep starts on resume and can turn
+the TV off for a moment, so don't enable the timer on a host that sleeps at night.
 
 ## Install
 
@@ -71,7 +92,7 @@ sudo /opt/lg-buddy/venv/bin/pip install bscpylgtv
 sudo cp lg-buddy.env.example /etc/lg-buddy/lg-buddy.env
 
 # 3. Install the system units, the sleep hook and the user units
-sudo cp systemd/*.service /etc/systemd/system/
+sudo cp systemd/*.service systemd/*.timer /etc/systemd/system/
 sudo install -Dm755 systemd/system-sleep/lg-buddy /usr/lib/systemd/system-sleep/lg-buddy
 mkdir -p ~/.config/systemd/user
 cp systemd/user/*.service ~/.config/systemd/user/
@@ -93,6 +114,7 @@ Then enable everything, from inside the graphical session. This turns the TV on:
 sudo systemctl daemon-reload
 sudo systemctl enable --now lg-buddy.service lg-buddy-input.service
 sudo systemctl enable lg-buddy-wake.service
+sudo systemctl enable --now lg-buddy-nightly.timer   # optional, see Nightly power-off
 systemctl --user daemon-reload
 systemctl --user enable --now lg-buddy-unlock.service
 ```
