@@ -29,12 +29,61 @@ CONFIG="${LG_BUDDY_ENV:-/etc/lg-buddy/lg-buddy.env}"
 : "${WOL_COUNT:=3}"      # cold-start WOL packets
 : "${INPUT_RETRIES:=3}"  # set_input attempts after a cold start
 
-log() { echo "lg-buddy: $*"; }
+# True if our output already goes to the journal. A shell can inherit
+# JOURNAL_STREAM from the service that started it, so compare it with stdout.
+in_journal() {
+  [ -n "${JOURNAL_STREAM:-}" ] &&
+    [ "$JOURNAL_STREAM" = "$(stat -L -c %d:%i "/proc/$$/fd/1" 2>/dev/null)" ]
+}
+
+# Everything also reaches the journal, so a run by hand leaves a trace too.
+log() {
+  local line="lg-buddy: ${*//$'\n'/ }"
+  in_journal || logger -t lg-buddy -- "$line" 2>/dev/null || true
+  echo "$line"
+}
+
+# Who is running this, for the log. Process name only: arguments can hold secrets.
+asked_by() {
+  local unit parent
+  unit="$(grep -oE '[^/]+\.(service|scope)' /proc/self/cgroup 2>/dev/null | tail -n 1)" || true
+  parent="$(cat "/proc/$PPID/comm" 2>/dev/null)" || true
+  echo "command=$COMMAND, unit=${unit:-none}, user=$(id -un 2>/dev/null || echo "$EUID")${SUDO_USER:+ (sudo by $SUDO_USER)}, parent=${parent:-unknown}"
+}
 
 tv()        { "$BSCPYLGTV" -p "$PAIRING_DB" "$TV_IP" "$@"; }
 is_active() { grep -q "'state': 'Active'" <<<"$1"; }
-tv_active() { is_active "$(tv get_power_state 2>/dev/null)"; }
 wol()       { wakeonlan "$TV_MAC" >/dev/null 2>&1 || true; }
+
+# One short line saying why a bscpylgtv call failed: the last line of its
+# traceback, without its connection attempts and anything like a pairing key.
+# $1 = exit code, $2 = output.
+reason() {
+  local line
+  line="$(sed -E '/^Connection attempt|^[[:space:]]*$/d; s/([Cc]lient[-_][Kk]ey).*/\1 [removed]/; s/[[:xdigit:]]{32,}/[removed]/g' <<<"$2" |
+    tail -n 1 | cut -c 1-200)"
+  [ "$1" != 124 ] || line="no answer in time"
+  echo "${line:-exit code $1}"
+}
+
+# Sets the caller's $state to the TV's answer (empty if there is none) and $why
+# to the reason there is none. Returns non-zero if the call failed.
+# $1 = seconds to allow, default no limit.
+ask_state() {
+  local out rc=0
+  out="$(${1:+timeout "$1"} "$BSCPYLGTV" -p "$PAIRING_DB" "$TV_IP" get_power_state 2>&1)" || rc=$?
+  state="$(grep "^{.*'state':" <<<"$out")" || state=""
+  why=""
+  [ "$rc" = 0 ] && [ -n "$state" ] || why="$(reason "$rc" "$out")"
+  return "$rc"
+}
+
+tv_active() {
+  local state why
+  ask_state || true
+  [ -n "$state" ] || log "no power state from the TV: $why"
+  is_active "$state"
+}
 
 # While the host goes down, the target it is heading for has a queued start job
 # that only finishes after every service has stopped, so it is always visible
@@ -83,73 +132,81 @@ cmd_on() {
 # Input-triggered: a mouse nudge must not steal the input from a TV in use.
 cmd_wake() { tv_active || cmd_on; }
 
+# Expects the caller's $state to hold the TV's last answer.
 power_off() {
-  log "powering TV off"
-  tv power_off 2>/dev/null || { log "power-off failed, the TV may still be on"; return 1; }
+  local out rc=0 before="unknown"
+  [[ "$state" =~ \'state\':\ \'([^\']*)\' ]] && before="${BASH_REMATCH[1]}"
+  log "powering TV off ($(asked_by), state before=$before)"
+  out="$(tv power_off 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    log "power-off failed, the TV may still be on: $(reason "$rc" "$out")"
+    return 1
+  fi
+  log "power-off sent"
 }
 
 cmd_off() {
   if rebooting; then
-    log "host is rebooting → leaving TV on"
+    log "host is rebooting → leaving TV on ($(asked_by))"
     return 0
   fi
   # The TV stays on the network while it is off, so no answer means "unknown".
-  local state
-  state="$(tv get_power_state 2>/dev/null)" || state=""
+  local state why
+  ask_state || state=""
   if is_active "$state"; then
     power_off
-  elif [[ "$state" == *"'state':"* ]]; then
-    log "TV already off"
+  elif [ -n "$state" ]; then
+    log "TV already off, nothing sent ($(asked_by)): $state"
   else
-    log "TV unreachable, can't confirm it is off"
+    log "TV unreachable, can't confirm it is off, nothing sent ($(asked_by)): $why"
     return 1
   fi
-}
-
-# Prints the power state, or nothing if there is no answer. Capped, because
-# bscpylgtv keeps trying a silent TV for about 20 s and can hang on one that
-# accepts the connection. It prints its connection attempts too, hence the grep.
-quick_state() {
-  timeout 4 "$BSCPYLGTV" -p "$PAIRING_DB" "$TV_IP" get_power_state 2>/dev/null | grep "'state':" || true
 }
 
 # A screen that only blanks on lock leaves the TV in signal-loss standby, so it
 # is never told to power off. bscpylgtv won't send power_off to a TV that isn't
 # on, so it has to be woken first. The sleeps space out connections (1008
-# throttle). Keep a normal run under the 60 s that `wake` waits for the lock.
+# throttle). Keep a normal run under the 60 s that `wake` waits for the lock:
+# hence the 4 s limit, as bscpylgtv keeps trying a silent TV for about 20 s and
+# can hang on one that accepts the connection.
 cmd_nightly_clean() {
-  local state try
+  local state why try
   for try in 1 2 3; do
-    state="$(quick_state)"
+    ask_state 4 || true
     [ -n "$state" ] && break
     [ "$try" = 3 ] || sleep 5
   done
   if is_active "$state"; then
-    log "TV is on, so it may be in use → leaving it alone"
+    log "TV is on, so it may be in use → leaving it alone ($(asked_by))"
     return 0
   fi
   # A TV may stop answering in standby, so silence counts as off. One dropped
   # connection must not: the TV could be on and in use, hence the retries.
-  log "TV state before: ${state:-no answer after $try tries, probably off}"
+  log "TV state before: ${state:-no answer after $try tries, probably off: $why}"
   cold_start || return 1
   sleep 8
   # set_input can succeed on a TV that is still in standby.
-  state="$(tv get_power_state 2>/dev/null)" || state=""
+  ask_state || state=""
   if ! is_active "$state"; then
-    log "TV did not turn on, so no power-off was sent (state: ${state:-no answer})"
+    log "TV did not turn on, so no power-off was sent (state: ${state:-no answer: $why})"
     return 1
   fi
   sleep 2
   power_off || return 1
   sleep 8
-  state="$(quick_state)"
-  log "TV state after: ${state:-no answer}"
+  ask_state 4 || true
+  log "TV state after: ${state:-no answer: $why}"
 }
 
 cmd_sync_input() { tv_active && tv set_input "$TV_INPUT" 2>/dev/null || true; }
-cmd_status()     { tv get_power_state 2>/dev/null || { log "TV unreachable"; return 1; }; }
+cmd_status() {
+  local state why
+  ask_state || { log "TV unreachable: $why"; return 1; }
+  echo "$state"
+}
 
-case "${1:-}" in
+COMMAND="${1:-}"
+case "$COMMAND" in
   on)         lock_tv 60; cmd_on ;;
   wake)       lock_tv 60; cmd_wake ;;
   off)        lock_tv 20; cmd_off ;;  # must fit TimeoutStopSec=30

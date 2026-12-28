@@ -31,12 +31,15 @@ state="$(cat "$WORK/tv")"
 drop="$(cat "$WORK/drop" 2>/dev/null || echo 0)"
 if [ "$drop" -gt 0 ] || [ "$state" = unreachable ] || [ "$state" = silent ]; then
   echo $((drop - 1)) >"$WORK/drop"
-  echo "Connection attempt: 2" # bscpylgtv prints these to stdout
+  # Like bscpylgtv: a traceback on stderr, connection attempts on stdout.
+  printf '%s\n' "Traceback (most recent call last):" '  File "x.py", line 1, in <module>' \
+    "ConnectionRefusedError: [Errno 111] Connect call failed ('192.0.2.1', 3001)" >&2
+  echo "Connection attempt: 2"
   exit 1
 fi
 case "$1" in
   get_power_state) echo "{'returnValue': True, 'state': '$state'}" ;;
-  power_off) [ -e "$WORK/refuse" ] && exit 1; echo "Active Standby" >"$WORK/tv"; echo None ;;
+  power_off) [ -e "$WORK/refuse" ] && { cat "$WORK/refuse" >&2; exit 1; }; echo "Active Standby" >"$WORK/tv"; echo None ;;
   *) echo "{'returnValue': True}" ;;
 esac
 EOF
@@ -51,6 +54,12 @@ stub systemctl <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = list-jobs ] && cat "$WORK/jobs"
 exit 0
+EOF
+# The journal. Without this stub, test runs would write to the real one.
+stub logger <<'EOF'
+#!/usr/bin/env bash
+[ -e "$WORK/no-logger" ] && { echo "logger: no socket" >&2; exit 1; }
+echo "$*" >>"$WORK/journal"
 EOF
 stub journalctl <<<$'#!/bin/sh\nexit 0'
 stub sleep <<<$'#!/bin/sh\necho "sleep $1" >>"$WORK/calls"'
@@ -69,7 +78,7 @@ EOF
 export LG_BUDDY_ENV="$WORK/env"
 
 failures=0
-start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; rm -f "$WORK/refuse" "$WORK/wol-lost" "$WORK/drop"; }
+start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; : >"$WORK/journal"; rm -f "$WORK/no-logger" "$WORK/refuse" "$WORK/wol-lost" "$WORK/drop"; }
 run() { out="$("$ROOT/bin/lg-buddy" "$@" 2>&1)"; rc=$?; }
 calls() { grep -cx -- "$1" "$WORK/calls"; }
 check() { # check <description> <command...>
@@ -82,6 +91,7 @@ check() { # check <description> <command...>
 eq() { [ "$1" = "$2" ]; }
 has() { [[ "$out" == *"$1"* ]]; }
 lacks() { [[ "$out" != *"$1"* ]]; }
+journal() { grep -cE -- "$1" "$WORK/journal"; } # lines matching a pattern
 
 for target in reboot kexec soft-reboot; do
   start "$target" Active
@@ -117,6 +127,53 @@ start "off, TV refuses" Active
 touch "$WORK/refuse"
 run off
 check "exits non-zero" eq "$rc" 1
+
+start "off by hand" Active
+unit="$(grep -oE '[^/]+\.(service|scope)' /proc/self/cgroup | tail -n 1)"
+# As in a shell started by a service: the variable is set, but isn't about our output.
+JOURNAL_STREAM=1:2 run off
+check "the journal has who, from where and the state before" eq "$(grep -cF -- "-t lg-buddy -- lg-buddy: powering TV off \
+(command=off, unit=${unit:-none}, user=$(id -un)${SUDO_USER:+ (sudo by $SUDO_USER)}, parent=$(cat /proc/$$/comm), state before=Active)" \
+  "$WORK/journal")" 1
+check "logged once" eq "$(journal 'powering TV off')" 1
+check "the journal has the outcome" eq "$(journal 'power-off sent')" 1
+check "the terminal shows it too" has "powering TV off (command=off"
+
+start "off under systemd" Active
+: >"$WORK/out"
+stream="$(stat -c %d:%i "$WORK/out")"
+JOURNAL_STREAM="$stream" "$ROOT/bin/lg-buddy" off >"$WORK/out" 2>&1
+out="$(cat "$WORK/out")"
+check "logged to stdout" has "powering TV off (command=off"
+check "no duplicate through logger" eq "$(journal .)" 0
+
+start "off, logger fails" Active
+touch "$WORK/no-logger"
+run off
+check "off is sent" eq "$(calls power_off)" 1
+check "exits 0" eq "$rc" 0
+check "no noise from logger" lacks "no socket"
+
+start "off, no answer" unreachable
+run off
+check "the journal has who and why" eq "$(journal "nothing sent \(command=off,.*\): ConnectionRefusedError: .*3001\)$")" 1
+check "no traceback" lacks "Traceback"
+
+start "off, power-off fails with a pairing key in the error" Active
+key=0123456789abcdef0123456789abcdef
+echo "Boom: $key {'client-key': 'short', 'error': 'x'}" >"$WORK/refuse"
+run off
+check "the journal has the reason" eq "$(journal 'power-off failed, .*: Boom: ')" 1
+check "no pairing key" eq "$(grep -cE "$key|short" <<<"$out")" 0
+
+start "off, skipped" "Active Standby"
+run off
+check "the journal has who and why" eq "$(journal "TV already off, nothing sent \(command=off,.*'Active Standby'")" 1
+
+start "off, skipped for a reboot" Active
+echo "1506 reboot.target start waiting" >"$WORK/jobs"
+run off
+check "the journal has who and why" eq "$(journal 'rebooting.*\(command=off,')" 1
 
 for cmd in on wake status; do
   start "$cmd, TV unreachable" unreachable
@@ -157,7 +214,8 @@ run nightly-clean
 check "three spaced tries before the wake packet" eq "$(sed '/^wol$/q' "$WORK/calls" | xargs)" \
   "get_power_state sleep 5 get_power_state sleep 5 get_power_state wol"
 check "one wake packet, then one power-off" eq "$(grep -xE 'wol|power_off' "$WORK/calls" | xargs)" "wol power_off"
-check "logs that there was no answer" has "TV state before: no answer after 3 tries"
+check "logs that there was no answer, and why" has "TV state before: no answer after 3 tries, probably off: ConnectionRefusedError"
+check "the power-off names the command" eq "$(journal 'powering TV off \(command=nightly-clean,')" 1
 check "exits 0" eq "$rc" 0
 
 start "nightly-clean, TV accepts connections in standby but never answers" hanging

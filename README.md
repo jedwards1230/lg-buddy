@@ -69,6 +69,39 @@ The timer is for hosts that stay on overnight. A run missed while the host was
 off is skipped, but one missed while it was asleep starts on resume and can turn
 the TV off for a moment, so don't enable the timer on a host that sleeps at night.
 
+## Why did the TV turn off?
+
+Everything `lg-buddy` does is in the system journal, including runs by hand from
+a terminal, script or agent:
+
+```bash
+sudo journalctl --since "1 hour ago" -g 'lg-buddy: '
+```
+
+Every power-off is logged just before it is sent, with who asked for it and what
+the TV reported:
+
+```
+lg-buddy: powering TV off (command=off, unit=lg-buddy.service, user=root, parent=systemd, state before=Active)
+lg-buddy: power-off sent
+```
+
+- `command` is `off` or `nightly-clean`.
+- `unit` is the systemd unit it ran in: `lg-buddy.service` at shutdown,
+  `lg-buddy-nightly.service` for the timer, `systemd-suspend.service` or similar
+  before sleep. A run by hand shows the terminal's or login session's unit, or
+  that of the service that started the shell.
+- `user` and `parent` are the account and the name of the process that ran it.
+
+A failed or skipped power-off is logged with the reason. The command searches the
+message text because the name in front of it differs: it is `lg-buddy` for its own
+units and runs by hand, but the listener's name for the `on` and `wake` runs a
+listener starts, and `systemd-sleep` for the sleep hook.
+
+No `powering TV off` line at that time means `lg-buddy` didn't do it. Look at the
+remote, another app or home automation that controls the TV, the TV's own timers,
+or the host blanking the screen, which makes the TV drop into standby by itself.
+
 ## Install
 
 Each tagged release ships `lg-buddy-<version>.tar.gz` and a `.sha256` checksum.

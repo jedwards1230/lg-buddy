@@ -8,6 +8,7 @@
 - `python3`, for the input listener, and with [`bscpylgtv`](https://github.com/chros73/bscpylgtv) — the WebOS control library the scripts shell out to
 - `wakeonlan` (cold-start WOL) and `gdbus` (the unlock listener's D-Bus monitor) — both invoked directly by the scripts
 - `flock` (util-linux) — keeps `on`, `wake`, `off` and `nightly-clean` from overlapping
+- `logger` (util-linux) — puts runs by hand in the journal; optional
 - `systemd` — to exercise the units and the sleep hook
 - A reachable LG WebOS TV with a saved pairing DB (and a running graphical session, for the unlock path) to exercise behavior end-to-end
 - `shellcheck` (optional, recommended) — to lint the scripts locally
