@@ -48,7 +48,7 @@ stub wakeonlan <<'EOF'
 #!/usr/bin/env bash
 echo wol >>"$WORK/calls"
 [ -e "$WORK/wol-lost" ] && exit 0
-grep -qx unreachable "$WORK/tv" || echo Active >"$WORK/tv"
+grep -qx unreachable "$WORK/tv" || cat "$WORK/wakes-to" >"$WORK/tv" 2>/dev/null || echo Active >"$WORK/tv"
 EOF
 stub systemctl <<'EOF'
 #!/usr/bin/env bash
@@ -76,9 +76,11 @@ WOL_COUNT=1
 INPUT_RETRIES=2
 EOF
 export LG_BUDDY_ENV="$WORK/env"
+# Never the real one: on a host running the input listener it exists.
+export LG_BUDDY_STAMP="$WORK/physical-input"
 
 failures=0
-start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; : >"$WORK/journal"; rm -f "$WORK/no-logger" "$WORK/refuse" "$WORK/wol-lost" "$WORK/drop"; }
+start() { name="$1"; echo "$2" >"$WORK/tv"; : >"$WORK/calls"; : >"$WORK/jobs"; : >"$WORK/journal"; rm -f "$LG_BUDDY_STAMP" "$WORK/wakes-to" "$WORK/no-logger" "$WORK/refuse" "$WORK/wol-lost" "$WORK/drop"; }
 run() { out="$("$ROOT/bin/lg-buddy" "$@" 2>&1)"; rc=$?; }
 calls() { grep -cx -- "$1" "$WORK/calls"; }
 check() { # check <description> <command...>
@@ -170,6 +172,19 @@ start "off, skipped" "Active Standby"
 run off
 check "the journal has who and why" eq "$(journal "TV already off, nothing sent \(command=off,.*'Active Standby'")" 1
 
+for state in "Screen Saver" "Screen Off"; do
+  start "off, TV in $state" "$state"
+  run off
+  check "off is sent" eq "$(calls power_off)" 1
+  check "exits 0" eq "$rc" 0
+done
+
+for state in "Power Off" Suspend; do
+  start "off, TV in $state" "$state"
+  run off
+  check "off is not sent" eq "$(calls power_off)" 0
+done
+
 start "off, skipped for a reboot" Active
 echo "1506 reboot.target start waiting" >"$WORK/jobs"
 run off
@@ -208,6 +223,37 @@ run nightly-clean
 check "one wake packet, then one power-off" eq "$(grep -xE 'wol|power_off' "$WORK/calls" | xargs)" "wol power_off"
 check "logs the state before and after" eq "$(grep -cE "TV state (before|after): .*'Active Standby'" <<<"$out")" 2
 check "exits 0" eq "$rc" 0
+
+start "nightly-clean, TV showing its screen saver" "Screen Saver"
+run nightly-clean
+check "powered off without waking it" eq "$(grep -xE 'wol|set_input HDMI_2|power_off' "$WORK/calls" | xargs)" "power_off"
+check "the power-off logs the state before" eq "$(journal 'powering TV off \(command=nightly-clean,.*state before=Screen Saver\)')" 1
+check "exits 0" eq "$rc" 0
+
+start "nightly-clean, TV wakes into its screen saver" "Active Standby"
+echo "Screen Saver" >"$WORK/wakes-to"
+run nightly-clean
+check "one wake packet, then one power-off" eq "$(grep -xE 'wol|power_off' "$WORK/calls" | xargs)" "wol power_off"
+check "exits 0" eq "$rc" 0
+
+for state in "Screen Saver" "Active Standby"; do
+  start "nightly-clean, TV in $state, keyboard used 29 minutes ago" "$state"
+  touch -d "29 minutes ago" "$LG_BUDDY_STAMP"
+  run nightly-clean
+  check "the TV is not contacted" eq "$(wc -l <"$WORK/calls")" 0
+  check "says why" has "keyboard or mouse used in the last 30 minutes"
+  check "exits 0" eq "$rc" 0
+done
+
+start "nightly-clean, keyboard used 31 minutes ago" "Screen Saver"
+touch -d "31 minutes ago" "$LG_BUDDY_STAMP"
+run nightly-clean
+check "powered off" eq "$(calls power_off)" 1
+
+start "nightly-clean, TV active, keyboard used hours ago" Active
+touch -d "5 hours ago" "$LG_BUDDY_STAMP"
+run nightly-clean
+check "the TV is left alone" eq "$(calls power_off)" 0
 
 start "nightly-clean, TV gives no answer in standby" silent
 run nightly-clean
