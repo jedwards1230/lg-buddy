@@ -30,7 +30,7 @@ lg-buddy status      print the TV power state
 | `system-sleep/lg-buddy` (pre-suspend/hibernate) | `off` |
 | `lg-buddy-unlock.service` (user session, on unlock at the desk) | `on` |
 | `lg-buddy-input.service` (first physical keypress or mouse move after `IDLE_SECS` idle) | `wake` |
-| `lg-buddy-nightly.timer` (every night at 03:00) | `nightly-clean` |
+| `lg-buddy-nightly.timer` (optional, every night at 03:00; see [Nightly power-off](#nightly-power-off)) | `nightly-clean` |
 
 `on` is idempotent: if the TV is already on it only re-selects the input;
 if it's off it sends `WOL_COUNT` wake packets, waits for the panel to boot,
@@ -51,6 +51,9 @@ or resuming the host always turns the TV on, even when Wake-on-LAN did it.
 
 ### Nightly power-off
 
+This is optional and off unless you enable `lg-buddy-nightly.timer`. It is for an
+OLED TV on a host that stays on overnight. For any other setup, skip it.
+
 OLED TVs run an automatic compensation cycle ("pixel cleaning") after they are
 turned off. On a host that never sleeps, the screen only blanks when it locks:
 the TV loses its signal and either drops into standby on its own or shows its
@@ -68,9 +71,9 @@ answer is asked three times, 5 s apart, and then treated as off, since a TV may
 stop answering in standby. The command exits non-zero if the TV doesn't wake or
 refuses the power-off, and logs the power state before and after.
 
-The timer is for hosts that stay on overnight. A run missed while the host was
-off is skipped, but one missed while it was asleep starts on resume and can turn
-the TV off for a moment, so don't enable the timer on a host that sleeps at night.
+Don't enable the timer on a host that sleeps at night: a run missed while the host
+was off is skipped, but one missed while it was asleep starts on resume and can
+turn the TV off for a moment.
 
 ## Why did the TV turn off?
 

@@ -44,7 +44,7 @@ Steps are in the [README](README.md#install).
 | `systemd/system-sleep/lg-buddy` (sleep hook) | pre-suspend/hibernate | `lg-buddy off` |
 | `lg-buddy-unlock.service` (user) | session unlock (D-Bus signal) with physical input in the last minute | `lg-buddy on` |
 | `lg-buddy-input.service` (system) | first physical input after `IDLE_SECS` idle | `lg-buddy wake` |
-| `lg-buddy-nightly.timer` → `lg-buddy-nightly.service` (system) | every night at 03:00 | `lg-buddy nightly-clean` |
+| `lg-buddy-nightly.timer` → `lg-buddy-nightly.service` (system, optional: only for an OLED TV on a host that stays on overnight) | every night at 03:00 | `lg-buddy nightly-clean` |
 
 The `on` path: if TV is already active, re-select input only. If off, spray `WOL_COUNT` WOL packets (2 s apart), wait 6 s for the panel to boot, then retry `set_input` up to `INPUT_RETRIES` times (re-sending WOL on each retry). The `off` path is a no-op if `systemctl list-jobs` shows a queued start job for `reboot.target`, `kexec.target` or `soft-reboot.target`.
 
