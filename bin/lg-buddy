@@ -10,9 +10,11 @@
 #   lg-buddy off         power the TV off (skipped if the host is rebooting;
 #                        exit 1 if the TV can't be reached or refuses)
 #   lg-buddy nightly-clean
-#                        give a TV that is off one real power-off, so its panel
-#                        gets a chance to run its own cleaning: wake it, then
-#                        power it off. A TV that is on is left alone.
+#                        give a TV nobody is using one real power-off, so its
+#                        panel gets a chance to run its own cleaning. A TV that
+#                        is off is woken first. A TV showing a picture is left
+#                        alone, and so is any TV if the keyboard or mouse was
+#                        used in the last 30 minutes.
 #   lg-buddy sync-input   switch input only, if the TV is already on
 #   lg-buddy status      print the TV power state (exit 1 if unreachable)
 set -euo pipefail
@@ -28,6 +30,7 @@ CONFIG="${LG_BUDDY_ENV:-/etc/lg-buddy/lg-buddy.env}"
 : "${BSCPYLGTV:=/opt/lg-buddy/venv/bin/bscpylgtvcommand}"
 : "${WOL_COUNT:=3}"      # cold-start WOL packets
 : "${INPUT_RETRIES:=3}"  # set_input attempts after a cold start
+STAMP="${LG_BUDDY_STAMP:-/run/lg-buddy/physical-input}"
 
 # True if our output already goes to the journal. A shell can inherit
 # JOURNAL_STREAM from the service that started it, so compare it with stdout.
@@ -53,6 +56,22 @@ asked_by() {
 
 tv()        { "$BSCPYLGTV" -p "$PAIRING_DB" "$TV_IP" "$@"; }
 is_active() { grep -q "'state': 'Active'" <<<"$1"; }
+
+# On, but maybe not showing a picture: a TV with no signal can sit in "Screen
+# Saver" all night. These are the states bscpylgtv counts as off, and it sends
+# power_off in any other. $1 = the TV's answer, empty if there was none.
+is_on() {
+  [ -n "$1" ] && ! grep -qE "'state': (None|'(Power Off|Suspend|Active Standby)')" <<<"$1"
+}
+
+# Physical input in the last 30 minutes. The input listener sets STAMP's mtime.
+# Without STAMP there is no way to tell, so only the TV's state counts.
+recently_used() {
+  local last
+  last="$(stat -c %Y "$STAMP" 2>/dev/null)" || return 1
+  [ $(($(date +%s) - last)) -lt 1800 ]
+}
+
 wol()       { wakeonlan "$TV_MAC" >/dev/null 2>&1 || true; }
 
 # One short line saying why a bscpylgtv call failed: the last line of its
@@ -153,7 +172,7 @@ cmd_off() {
   # The TV stays on the network while it is off, so no answer means "unknown".
   local state why
   ask_state || state=""
-  if is_active "$state"; then
+  if is_on "$state"; then
     power_off
   elif [ -n "$state" ]; then
     log "TV already off, nothing sent ($(asked_by)): $state"
@@ -163,14 +182,19 @@ cmd_off() {
   fi
 }
 
-# A screen that only blanks on lock leaves the TV in signal-loss standby, so it
-# is never told to power off. bscpylgtv won't send power_off to a TV that isn't
-# on, so it has to be woken first. The sleeps space out connections (1008
+# A screen that only blanks leaves the TV in signal-loss standby or showing its
+# screen saver, so it is never told to power off. bscpylgtv won't send power_off
+# to a TV that isn't on, so one in standby has to be woken first. With no signal
+# it can go straight to its screen saver. The sleeps space out connections (1008
 # throttle). Keep a normal run under the 60 s that `wake` waits for the lock:
 # hence the 4 s limit, as bscpylgtv keeps trying a silent TV for about 20 s and
 # can hang on one that accepts the connection.
 cmd_nightly_clean() {
   local state why try
+  if recently_used; then
+    log "keyboard or mouse used in the last 30 minutes → leaving the TV alone ($(asked_by))"
+    return 0
+  fi
   for try in 1 2 3; do
     ask_state 4 || true
     [ -n "$state" ] && break
@@ -183,13 +207,15 @@ cmd_nightly_clean() {
   # A TV may stop answering in standby, so silence counts as off. One dropped
   # connection must not: the TV could be on and in use, hence the retries.
   log "TV state before: ${state:-no answer after $try tries, probably off: $why}"
-  cold_start || return 1
-  sleep 8
-  # set_input can succeed on a TV that is still in standby.
-  ask_state || state=""
-  if ! is_active "$state"; then
-    log "TV did not turn on, so no power-off was sent (state: ${state:-no answer: $why})"
-    return 1
+  if ! is_on "$state"; then
+    cold_start || return 1
+    sleep 8
+    # set_input can succeed on a TV that is still in standby.
+    ask_state || state=""
+    if ! is_on "$state"; then
+      log "TV did not turn on, so no power-off was sent (state: ${state:-no answer: $why})"
+      return 1
+    fi
   fi
   sleep 2
   power_off || return 1

@@ -34,7 +34,7 @@ bin/lg-buddy on              # wake + select input
 bin/lg-buddy wake            # wake only if the TV is off
 bin/lg-buddy sync-input      # re-select input (safe if the TV is already on)
 bin/lg-buddy off             # power off
-bin/lg-buddy nightly-clean   # does nothing if the TV is on; otherwise wakes it, then powers it off
+bin/lg-buddy nightly-clean   # does nothing if the TV shows a picture or you used the keyboard in the last 30 minutes; otherwise powers it off
 ```
 
 > Watch for the WebOS **1008 throttle** when testing `on`/`off` — rapid reconnects trip it and it doesn't self-clear, so space out repeated runs. Keep `PAIRING_DB` on a persistent path so a lost token doesn't force the TV to re-pair.

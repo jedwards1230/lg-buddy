@@ -18,7 +18,7 @@ Everything routes through a single config-driven script:
 lg-buddy on          wake the TV, or just set the input if it's already on
 lg-buddy wake        wake the TV only if it's off
 lg-buddy off         power off (skipped automatically when the host reboots)
-lg-buddy nightly-clean  wake a TV that is off, then power it off (see below)
+lg-buddy nightly-clean  give a TV nobody is using one real power-off (see below)
 lg-buddy sync-input   switch input only, if the TV is already on
 lg-buddy status      print the TV power state
 ```
@@ -53,14 +53,17 @@ or resuming the host always turns the TV on, even when Wake-on-LAN did it.
 
 OLED TVs run an automatic compensation cycle ("pixel cleaning") after they are
 turned off. On a host that never sleeps, the screen only blanks when it locks:
-the TV loses its signal and drops into standby on its own, and is never told to
-power off. `nightly-clean` gives it one real power-off a night: it wakes the TV,
-checks that it is on, then powers it off. The screen lights up briefly.
+the TV loses its signal and either drops into standby on its own or shows its
+screen saver, and is never told to power off. `nightly-clean` gives it one real
+power-off a night. A TV in standby has to be woken first, so its screen lights up
+briefly. One showing its screen saver is powered off directly.
 
 This only triggers a power-off. Whether that makes the panel run its cleaning is
 unconfirmed.
 
-A TV that is already on may be in use, so it is left alone. A TV that doesn't
+A TV that is showing a picture may be in use, so it is left alone. So is any TV if
+the keyboard or mouse was used in the last 30 minutes, which needs
+`lg-buddy-input.service`. A game controller doesn't count. A TV that doesn't
 answer is asked three times, 5 s apart, and then treated as off, since a TV may
 stop answering in standby. The command exits non-zero if the TV doesn't wake or
 refuses the power-off, and logs the power state before and after.
@@ -100,7 +103,7 @@ listener starts, and `systemd-sleep` for the sleep hook.
 
 No `powering TV off` line at that time means `lg-buddy` didn't do it. Look at the
 remote, another app or home automation that controls the TV, the TV's own timers,
-or the host blanking the screen, which makes the TV drop into standby by itself.
+or the host blanking the screen, which can make the TV drop into standby by itself.
 
 ## Install
 
